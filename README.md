@@ -29,6 +29,28 @@ Select any wind turbine to see its status, the wind at its height, its output, i
 
 A full illustrated guide is in [`docs/index.html`](docs/index.html). Download the repository to open it in a browser.
 
+## Tested: saves, removal and performance
+
+Tested in a city with about 130,000 residents, 40 wind turbines and a solar plant.
+
+**You can add or remove the mod at any time.** It writes no data of its own into your save.
+
+| Test | Result |
+|---|---|
+| City saved in the middle of a storm, then loaded **without** the mod | Loaded without errors. Turbines and power were back to normal within about a minute |
+| The same save loaded **with** the mod again | Storm protection was active right after loading |
+| Full storm: 40 turbines, wind up to 83 km/h, cut-out set to 150% | The forecast said up to 31 would stop, and 31 stopped. Wind power fell from 293 MW to 18 MW. All 31 restarted in groups as the wind eased |
+
+**Performance** in the same city, with the mod and detailed logging on:
+
+| Measured | Value |
+|---|---|
+| Frame rate | about 32 to 37 fps, with the forecast panel open or closed |
+| Turbine update, about twice a second at high game speed | under 1 ms on average, rare peaks up to 12 ms |
+| Forecast refresh | about 2 to 3 ms on average, one peak of 15 ms |
+
+These numbers come from one PC and one city. As with any mod, keep a backup of cities you care about.
+
 ## Found a bug? Send it here
 
 **➡️ [Open the bug report form](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml)** (a free GitHub account is required)
