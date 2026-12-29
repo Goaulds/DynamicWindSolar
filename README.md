@@ -45,7 +45,9 @@ Tested in a city with about 130,000 residents, 40 wind turbines and a solar plan
 
 | Measured | Value |
 |---|---|
-| Frame rate | about 32 to 37 fps, with the forecast panel open or closed |
+| Frame rate without the mod, top game speed | 31 to 32 fps |
+| Frame rate with the mod, same city and speed | about 31 to 32 fps, no measurable drop |
+| Opening the forecast panel | no visible change in frame rate |
 | Turbine update, about twice a second at high game speed | under 1 ms on average, rare peaks up to 12 ms |
 | Forecast refresh | about 2 to 3 ms on average, one peak of 15 ms |
 
