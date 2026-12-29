@@ -2,7 +2,7 @@
 
 A Cities: Skylines II mod by **Goaulds**. Wind changes, turbines respond, and clouds matter. Weather decides how much power your wind and solar plants make.
 
-![A storm front reaches a wind farm](Properties/Screenshots/1-storm-arrives.jpg)
+![Dynamic Wind & Solar](Properties/Screenshots/01-cover.jpg)
 
 **Found a bug?** Write to [Goaulds.Mod@gmail.com](mailto:Goaulds.Mod@gmail.com) or use the [GitHub form](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml)
 
@@ -25,7 +25,7 @@ Use only one of the two. A manual install does not update by itself. Support is 
 
 Natural disasters stay as in the base game. Turbines do not react to tornadoes.
 
-![Forecast of a storm shutdown](Properties/Screenshots/2-storm-forecast.jpg)
+![Forecast of a storm shutdown](Properties/Screenshots/03-forecast.jpg)
 
 ## Running costs
 

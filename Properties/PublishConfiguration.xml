@@ -150,13 +150,15 @@ Every part will be optional. **Tell me what you would like to see first**: https
 **Ko-fi**: [https://ko-fi.com/goaulds](https://ko-fi.com/goaulds)
 	</LongDescription>
 	<Thumbnail Value="Properties/Thumbnail.png" />
-	<Screenshot Value="Properties/Screenshots/1-storm-arrives.jpg" />
-	<Screenshot Value="Properties/Screenshots/7-money.jpg" />
-	<Screenshot Value="Properties/Screenshots/6-turbine-output.jpg" />
-	<Screenshot Value="Properties/Screenshots/2-storm-forecast.jpg" />
-	<Screenshot Value="Properties/Screenshots/3-turbine-details.jpg" />
-	<Screenshot Value="Properties/Screenshots/4-storm-shutdown.jpg" />
-	<Screenshot Value="Properties/Screenshots/5-after-the-storm.jpg" />
+	<Screenshot Value="Properties/Screenshots/01-cover.jpg" />
+	<Screenshot Value="Properties/Screenshots/02-money.jpg" />
+	<Screenshot Value="Properties/Screenshots/03-forecast.jpg" />
+	<Screenshot Value="Properties/Screenshots/04-storm.jpg" />
+	<Screenshot Value="Properties/Screenshots/05-turbine.jpg" />
+	<Screenshot Value="Properties/Screenshots/06-game-forecast.jpg" />
+	<Screenshot Value="Properties/Screenshots/07-game-forecast-tables.jpg" />
+	<Screenshot Value="Properties/Screenshots/08-game-turbine.jpg" />
+	<Screenshot Value="Properties/Screenshots/09-game-turbine-upgraded.jpg" />
 	<Tag Value="Code Mod" />
 	<ForumLink Value="https://forum.paradoxplaza.com/forum/threads/dynamic-wind-solar-feedback-and-suggestions.1958767/" />
 	<ExternalLink Type="github" Url="https://github.com/Goaulds/DynamicWindSolar" />
