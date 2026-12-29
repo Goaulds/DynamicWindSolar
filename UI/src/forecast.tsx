@@ -71,6 +71,18 @@ interface TurbineHeight {
     ratedShare: Reading;
 }
 
+interface MoneyValues {
+    upkeep: number;
+    exportValue: Reading;
+    balance: Reading;
+}
+
+interface MoneyForecast extends MoneyValues {
+    baseUpkeep: number;
+    importValue: Reading;
+    models: (MoneyValues & { id: number; name: string; count: number })[];
+}
+
 interface Forecast {
     badge?: boolean;
     empty?: boolean;
@@ -79,6 +91,7 @@ interface Forecast {
     nextRunMinute?: Reading;
     uncertain?: boolean;
     now?: CurrentConditions | null;
+    money?: MoneyForecast;
     prevailing?: { speed: Reading; heading: Reading } | null;
     turbineHeights?: TurbineHeight[];
     chart?: ForecastStep[];
@@ -119,6 +132,61 @@ function eventOf(step?: ForecastStep): keyof typeof chartEvents | null {
 
 function number(value: Reading, digits = 0): string {
     return value == null ? unknown : value.toFixed(digits);
+}
+
+function moneyAmount(value: Reading, signed = false): string {
+    if (value == null) return unknown;
+    const sign = value < 0 ? "−" : value > 0 && signed ? "+" : "";
+    return `${sign}¢${String(Math.round(Math.abs(value))).replace(/\B(?=(\d{3})+$)/g, ",")}`;
+}
+
+function Balance({ value }: { value: Reading }) {
+    const color = value == null || value === 0 ? undefined : value > 0 ? styles.surplus : styles.deficit;
+    return <span className={color}>{moneyAmount(value, true)}</span>;
+}
+
+function Money({ money }: { money: MoneyForecast }) {
+    return (
+        <div className={styles.section}>
+            <div className={styles.heading}>Money <span className={styles.secondary}>per month at current output</span></div>
+            <div className={styles.readings}>
+                <div className={styles.reading}>
+                    <span className={styles.secondary}>Upkeep</span>
+                    <strong>{moneyAmount(money.upkeep)}</strong>
+                    {Math.round(money.baseUpkeep) !== Math.round(money.upkeep) &&
+                        <span className={styles.secondary}>base game {moneyAmount(money.baseUpkeep)}</span>}
+                </div>
+                <div className={styles.reading}>
+                    <span className={styles.secondary}>Export value</span>
+                    <strong>{moneyAmount(money.exportValue)}</strong>
+                </div>
+                <div className={styles.reading}>
+                    <span className={styles.secondary}>If exported</span>
+                    <strong><Balance value={money.balance} /></strong>
+                </div>
+            </div>
+            <div className={styles.importValue}>
+                <span>Import saved if used in the city</span>
+                <strong>{moneyAmount(money.importValue)}</strong>
+            </div>
+            <div className={`${styles.tableRow} ${styles.tableHeader}`}>
+                <span className={styles.model}>Model</span>
+                <span className={styles.count}>#</span>
+                <span className={styles.moneyColumn}>Upkeep</span>
+                <span className={styles.moneyColumn}>Export value</span>
+                <span className={styles.moneyColumn}>If exported</span>
+            </div>
+            {money.models.map(model => (
+                <div className={styles.tableRow} key={model.id}>
+                    <span className={styles.model}>{model.name}</span>
+                    <span className={styles.count}>{model.count}</span>
+                    <span className={styles.moneyColumn}>{moneyAmount(model.upkeep)}</span>
+                    <span className={styles.moneyColumn}>{moneyAmount(model.exportValue)}</span>
+                    <span className={styles.moneyColumn}><Balance value={model.balance} /></span>
+                </div>
+            ))}
+        </div>
+    );
 }
 
 function windIcon() {
@@ -516,6 +584,7 @@ export function ForecastControl() {
                                 </div>
                             )}
                             <Now now={forecast.now} fixedDaylight={forecast.fixedDaylight === true} />
+                            {!forecast.empty && forecast.money && <Money money={forecast.money} />}
                             {forecast.empty ? (
                                 <div className={styles.section}>This city has no wind turbines or solar power plants.</div>
                             ) : (

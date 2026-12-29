@@ -20,6 +20,7 @@ namespace DynamicWindSolar
             yield return Group(Settings.Wind, "Wind");
             yield return Group(Settings.Turbines, "Turbines");
             yield return Group(Settings.CloudsAndSolar, "Clouds and solar");
+            yield return Group(Settings.Costs, "Costs");
             yield return Group(Settings.Fronts, "Weather fronts");
             yield return Group(Settings.Forecast, "Forecast");
             yield return Group(Settings.General, "General");
@@ -59,6 +60,10 @@ namespace DynamicWindSolar
                     "On by default. Increases solar losses from cloud cover, including seasonal sunshine, passing clouds and weather fronts."),
                 (nameof(Settings.OvercastSolarLoss), "Solar loss under overcast skies",
                     "Sets the solar output loss at full cloud cover. Default is 75%. The base game uses 10%."),
+                (nameof(Settings.RunningCosts), "Running costs",
+                    "Balanced is the default. It scales wind and solar upkeep from 30% at zero output to 100% at rated output, so calm weather costs less. Base game keeps the original fixed upkeep. Custom uses a fixed percentage."),
+                (nameof(Settings.CustomRunningCost), "Custom running cost",
+                    "Sets wind and solar upkeep in Custom mode. Default is 60%."),
                 (nameof(Settings.WeatherFronts), "Weather fronts",
                     "On by default. Passing fronts temporarily strengthen and turn the wind and increase cloud cover. " +
                     "The game handles natural disasters independently of the mod's clouds."),
@@ -88,12 +93,18 @@ namespace DynamicWindSolar
                 yield return new KeyValuePair<string, string>(m_Settings.GetOptionDescLocaleID(option), description);
             }
 
+            yield return CostMode(RunningCostMode.BaseGame, "Base game");
+            yield return CostMode(RunningCostMode.Balanced, "Balanced");
+            yield return CostMode(RunningCostMode.Custom, "Custom");
             yield return new KeyValuePair<string, string>(m_Settings.GetOptionWarningLocaleID(nameof(Settings.ResetToDefaults)),
                 "Reset all Dynamic Wind & Solar settings to their defaults?");
         }
 
         private KeyValuePair<string, string> Group(string group, string label) =>
             new KeyValuePair<string, string>(m_Settings.GetOptionGroupLocaleID(group), label);
+
+        private KeyValuePair<string, string> CostMode(RunningCostMode mode, string label) =>
+            new KeyValuePair<string, string>(m_Settings.GetEnumValueLocaleID(mode), label);
 
         public void Unload()
         {

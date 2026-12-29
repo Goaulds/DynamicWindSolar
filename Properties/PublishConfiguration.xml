@@ -7,7 +7,7 @@
 
 In the base game the wind never changes, and an overcast sky barely affects solar plants. This mod makes wind and solar behave more like the real thing. Some days you have power to sell. On others you need a backup.
 
-**Version 1.0.0** - Released 29 December 2026 - Made for game version 1.7
+**Version 1.1.0** - Released 29 December 2026 - Made for game version 1.7
 
 ## LIKE IT? PLEASE SUPPORT THE MOD
 
@@ -35,6 +35,7 @@ Everything can be changed at any time in Options. Every setting has a short expl
 - **Storms**: choose when turbines shut down, or turn storm protection off.
 - **Clouds**: set how much solar power an overcast sky takes, from 10% to 90%.
 - **Forecast**: from perfectly accurate to very uncertain.
+- **Running costs**: follow real output, keep the base game price or set your own from 25% to 100%.
 - **On or off**: seasons, weather fronts, passing clouds, turbine height and warnings each have their own switch.
 
 ## Features
@@ -60,6 +61,11 @@ Everything can be changed at any time in Options. Every setting has a short expl
 - **Turbine details**: status, local wind, output, storm limits and the full power curve.
 - **Warnings**: short messages before fronts and when a storm stops turbines.
 
+### Money
+- **Fair running costs**: in the base game a turbine costs the same when it stands still. Now upkeep follows output, from 30% in calm weather to 100% at full power. Solar plants work the same way.
+- **Never more expensive**: you pay the base game price at most.
+- **Money overview**: upkeep, export value and balance for each model, using the prices in your city.
+
 ## How to use
 - Load a city. New and existing saves both work.
 - Click the wind icon in the top-left corner to open the forecast.
@@ -75,7 +81,8 @@ Plan for calm days: keep batteries, imports or another power plant ready.
 - **Natural disasters**: they stay as in the base game.
 
 ## Known limitations
-- Turbines do not react to tornadoes yet. This is planned for a later version.
+- Turbines do not react to tornadoes.
+- A turbine with several upgrades can cost slightly more than 30% in calm weather. The Money overview does not include district cost modifiers.
 - In very strong wind, the limit on rotor speed is shared by all turbines of the same model.
 - Storm protection also stops solar panels mounted on an upgraded turbine.
 
@@ -103,9 +110,9 @@ Yes. Set Forecast uncertainty to 0% in Options.
 
 These are plans, not promises. There are no dates, and details can change.
 
-### Next update of this mod
-- **Fair running costs**: a switch between base game upkeep, balanced upkeep that follows real output, and your own value.
-- **Tornadoes**: turbines react when one comes close.
+### Later updates of this mod
+- **Wind shadow**: a turbine behind another one gets less wind, so spacing and wind direction matter.
+- **Ageing and repairs**: turbines slowly wear out and need maintenance.
 
 ### A larger energy mod
 - **Realistic power plants**: nuclear and coal need many hours or even days to start and change output. Gas is faster, and peaker plants cover short peaks.
@@ -118,6 +125,11 @@ These are plans, not promises. There are no dates, and details can change.
 Every part will be optional. **Tell me what you would like to see first**: https://forum.paradoxplaza.com/forum/threads/dynamic-wind-solar-feedback-and-suggestions.1958767/
 
 ## Version history
+
+### 1.1.0 - 29 December 2026
+- Running costs of wind and solar plants now follow their output. This is on by default. Choose Base game in Options to keep the original upkeep.
+- New Money overview in the forecast panel
+- The building panel shows the upkeep you really pay
 
 ### 1.0.0 - 29 December 2026
 - First release
@@ -139,6 +151,7 @@ Every part will be optional. **Tell me what you would like to see first**: https
 	</LongDescription>
 	<Thumbnail Value="Properties/Thumbnail.png" />
 	<Screenshot Value="Properties/Screenshots/1-storm-arrives.jpg" />
+	<Screenshot Value="Properties/Screenshots/7-money.jpg" />
 	<Screenshot Value="Properties/Screenshots/6-turbine-output.jpg" />
 	<Screenshot Value="Properties/Screenshots/2-storm-forecast.jpg" />
 	<Screenshot Value="Properties/Screenshots/3-turbine-details.jpg" />
@@ -148,27 +161,14 @@ Every part will be optional. **Tell me what you would like to see first**: https
 	<ForumLink Value="https://forum.paradoxplaza.com/forum/threads/dynamic-wind-solar-feedback-and-suggestions.1958767/" />
 	<ExternalLink Type="github" Url="https://github.com/Goaulds/DynamicWindSolar" />
 	<ExternalLink Type="kofi" Url="https://ko-fi.com/goaulds" />
-	<ModVersion Value="1.0.0" />
+	<ModVersion Value="1.1.0" />
 	<GameVersion Value="1.7.*" />
 	<ChangeLog>
-## v1.0.0 - First release
+## v1.1.0 - Running costs
 
-**Wind**
-- Dynamic wind speed and direction, with seasonal averages
-- Weather fronts with stronger wind and clouds
-
-**Turbines**
-- Turbine height effect
-- Storm protection for each turbine: throttle, stop and gradual restart
-- Realistic rotor speed
-
-**Solar**
-- Stronger cloud effect and passing clouds
-
-**Interface**
-- 24-hour forecast with adjustable uncertainty
-- Turbine details with power curve
-- Weather and storm warnings
-- Bug report file with email and GitHub buttons
+- Running costs of wind and solar plants now follow their output: 30% of upkeep at zero output, 100% at full power
+- On by default. Choose Base game in Options to keep the original upkeep, or Custom for your own value
+- New Money overview in the forecast panel: upkeep, export value and balance for each model
+- The building panel shows the upkeep you really pay
 	</ChangeLog>
 </Publish>

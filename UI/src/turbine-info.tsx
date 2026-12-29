@@ -29,6 +29,7 @@ interface TurbineData {
     restartMinute?: Reading;
     solarOutput?: Reading;
     solarRated?: Reading;
+    runningCost?: Reading;
     curve: CurveRow[];
 }
 
@@ -130,6 +131,7 @@ export function TurbineInfo(data: TurbineData) {
             <InfoRow left="Turbine height" right={reading(data.hubHeight, 0, " m")} />
             {data.solarRated != null &&
                 <InfoRow left="Solar output" right={output(data.solarOutput, data.solarRated)} tooltip={outputTooltip} />}
+            {data.runningCost != null && <InfoRow left="Running cost" right={reading(data.runningCost, 0, "%")} />}
             <PowerCurve rows={data.curve} wind={wind} />
         </InfoSection>
     );

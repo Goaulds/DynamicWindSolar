@@ -290,6 +290,9 @@ namespace DynamicWindSolar.Systems
             WriteKnown(writer, "solarOutput", m_RatedSolar > 0 ? m_SolarOutput / ForecastSystem.UnitsPerMegawatt : double.NaN);
             WriteKnown(writer, "solarRated", m_RatedSolar > 0 ? m_RatedSolar / ForecastSystem.UnitsPerMegawatt : double.NaN);
 
+            WriteKnown(writer, "runningCost", RunningCostSystem.IsActive(Mod.Options)
+                ? 100f * (Mod.GetSystem<RunningCostSystem>()?.AppliedFactor(selectedEntity) ?? 1f) : float.NaN);
+
             writer.PropertyName("curve");
             writer.ArrayBegin((uint)m_CurveSpeeds.Count);
             foreach (float speed in m_CurveSpeeds)

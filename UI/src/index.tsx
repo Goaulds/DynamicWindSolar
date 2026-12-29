@@ -2,10 +2,12 @@ import { getModule, ModRegistrar } from "cs2/modding";
 import type { ComponentType } from "react";
 import { ForecastControl } from "./forecast";
 import { TurbineInfo } from "./turbine-info";
+import { withRunningCost } from "./upkeep";
 
 const sectionPath = "game-ui/game/components/selected-info-panel/selected-info-sections/selected-info-sections.tsx";
 const sectionsExport = "selectedInfoSectionComponents";
 const turbineSection = "DynamicWindSolar.Systems.TurbineInfoSection";
+const upkeepSection = "Game.UI.InGame.UpkeepSection";
 
 const register: ModRegistrar = (moduleRegistry) => {
     moduleRegistry.append("GameTopLeft", ForecastControl);
@@ -14,6 +16,7 @@ const register: ModRegistrar = (moduleRegistry) => {
         if (!getModule(sectionPath, sectionsExport)) return;
         moduleRegistry.extend(sectionPath, sectionsExport, (components: Record<string, ComponentType<any>>) => {
             components[turbineSection] = TurbineInfo;
+            if (components[upkeepSection]) components[upkeepSection] = withRunningCost(components[upkeepSection]);
             return components;
         });
     } catch {

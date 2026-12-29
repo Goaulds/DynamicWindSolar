@@ -41,12 +41,15 @@ namespace DynamicWindSolar
             updateSystem.UpdateAfter<DiagnosticsSystem, WindSystemExtension>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<TurbineSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<SolarCloudRestoreSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateBefore<RunningCostOwnershipSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<RunningCostSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<HazardCloudSuspendSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<HazardCloudRestoreSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<ForecastSystem>(SystemUpdatePhase.UIUpdate);
             s_World.GetOrCreateSystemManaged<TurbineInfoSection>();
             updateSystem.UpdateBefore<PreSerialize<WindSystemExtension>>(SystemUpdatePhase.Serialize);
             updateSystem.UpdateBefore<PreSerialize<TurbineSystem>>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateBefore<PreSerialize<RunningCostSystem>>(SystemUpdatePhase.Serialize);
             LogSettings();
         }
 
@@ -62,6 +65,7 @@ namespace DynamicWindSolar
                 s_World.GetExistingSystemManaged<TurbineSystem>()?.ApplySettings(Options);
                 s_AppliedSimulationSettings = simulationSettings;
             }
+            s_World.GetExistingSystemManaged<RunningCostSystem>()?.ApplySettings(Options);
             s_World.GetExistingSystemManaged<ForecastSystem>()?.ApplySettings(Options);
             LogSettings();
         }
@@ -90,6 +94,7 @@ namespace DynamicWindSolar
                 $"realistic rotor speed={settings.RealisticRotorSpeed}, passing clouds={settings.PassingClouds}, " +
                 $"seasonal sunshine={settings.SeasonalSunshine}, enhanced solar loss={settings.EnhancedSolarLoss}, " +
                 $"overcast solar loss={settings.OvercastSolarLoss}%, fronts={settings.WeatherFronts}, " +
+                $"running costs={settings.RunningCosts}, custom running cost={settings.CustomRunningCost}%, " +
                 $"notifications={settings.ShowNotifications}, forecast notifications={settings.ForecastNotifications}, " +
                 $"forecast uncertainty={settings.ForecastUncertainty}%, " +
                 $"detailed logging={settings.DetailedLogging}.");
@@ -99,6 +104,7 @@ namespace DynamicWindSolar
         {
             if (s_World != null && s_World.IsCreated)
             {
+                s_World.GetExistingSystemManaged<RunningCostSystem>()?.ApplySettings(null);
                 s_World.GetExistingSystemManaged<WindSystemExtension>()?.ApplySettings(null);
                 s_World.GetExistingSystemManaged<TurbineSystem>()?.ApplySettings(null);
             }

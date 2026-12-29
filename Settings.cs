@@ -6,16 +6,19 @@ using Game.UI;
 
 namespace DynamicWindSolar
 {
+    public enum RunningCostMode { BaseGame, Balanced, Custom }
+
     [FileLocation(nameof(DynamicWindSolar))]
-    [SettingsUIGroupOrder(Wind, Turbines, CloudsAndSolar, Fronts, Forecast, General, Support)]
-    [SettingsUIShowGroupName(Wind, Turbines, CloudsAndSolar, Fronts, Forecast, General, Support)]
+    [SettingsUIGroupOrder(Wind, Turbines, CloudsAndSolar, Costs, Fronts, Forecast, General, Support)]
+    [SettingsUIShowGroupName(Wind, Turbines, CloudsAndSolar, Costs, Fronts, Forecast, General, Support)]
     public sealed class Settings : ModSetting
     {
-        internal const string ReleaseVersion = "1.0.0";
+        internal const string ReleaseVersion = "1.1.0";
         internal const string Main = "Main";
         internal const string Wind = "Wind";
         internal const string Turbines = "Turbines";
         internal const string CloudsAndSolar = "CloudsAndSolar";
+        internal const string Costs = "Costs";
         internal const string Fronts = "WeatherFronts";
         internal const string Forecast = "Forecast";
         internal const string General = "General";
@@ -79,6 +82,14 @@ namespace DynamicWindSolar
         [SettingsUISlider(min = 10, max = 90, step = 5, unit = Unit.kPercentage)]
         public int OvercastSolarLoss { get; set; }
 
+        [SettingsUISection(Main, Costs)]
+        public RunningCostMode RunningCosts { get; set; }
+
+        [SettingsUISection(Main, Costs)]
+        [SettingsUIDisableByCondition(typeof(Settings), nameof(IsCustomRunningCostOff))]
+        [SettingsUISlider(min = 25, max = 100, step = 5, unit = Unit.kPercentage)]
+        public int CustomRunningCost { get; set; }
+
         [SettingsUISection(Main, Fronts)]
         public bool WeatherFronts { get; set; }
 
@@ -106,7 +117,15 @@ namespace DynamicWindSolar
 
         [SettingsUISection(Main, Support)]
         [SettingsUIButton]
-        public bool CreateBugReport { set => m_BugReportResult = BugReport.Create(this); }
+        public bool CreateBugReport
+        {
+            set
+            {
+                // The report lists sliders under Settings and includes this entry in its history.
+                Mod.Log.Info($"Bug report settings | running costs={RunningCosts}, custom running cost={CustomRunningCost}%.");
+                m_BugReportResult = BugReport.Create(this);
+            }
+        }
 
         [SettingsUISection(Main, Support)]
         public string BugReportResult => m_BugReportResult;
@@ -128,6 +147,7 @@ namespace DynamicWindSolar
         public bool IsDynamicWindOff() => !DynamicWind;
         public bool IsStormControlOff() => !StormControl;
         public bool IsEnhancedSolarLossOff() => !EnhancedSolarLoss;
+        public bool IsCustomRunningCostOff() => RunningCosts != RunningCostMode.Custom;
 
         public override void Apply()
         {
@@ -152,6 +172,8 @@ namespace DynamicWindSolar
             SeasonalSunshine = true;
             EnhancedSolarLoss = true;
             OvercastSolarLoss = 75;
+            RunningCosts = RunningCostMode.Balanced;
+            CustomRunningCost = 60;
             WeatherFronts = true;
             ShowNotifications = true;
             ForecastNotifications = true;

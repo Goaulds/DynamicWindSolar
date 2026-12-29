@@ -23,9 +23,13 @@ Use only one of the two. A manual install does not update by itself. Support is 
 - **24-hour forecast** that is revised every three game hours and is less certain further ahead
 - **Turbine details**: status, local wind, output and power curve
 
-Natural disasters stay as in the base game. Turbines do not react to tornadoes in 1.0.
+Natural disasters stay as in the base game. Turbines do not react to tornadoes.
 
 ![Forecast of a storm shutdown](Properties/Screenshots/2-storm-forecast.jpg)
+
+## Running costs
+
+In the base game a turbine costs the same whether it runs or stands still. By default, upkeep now follows output: 30% in calm weather, 100% at full power, and never more than the base game price. Choose **Base game** or **Custom** under Options > Dynamic Wind & Solar > Costs. The **Money** part of the forecast panel shows upkeep, export value and balance.
 
 ## Click a turbine to see its data
 

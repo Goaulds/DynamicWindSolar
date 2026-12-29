@@ -514,6 +514,33 @@
     width: 51rem;
 }
 
+.moneyColumn {
+    width: 79rem;
+    flex-shrink: 0;
+    margin-left: 3rem;
+    text-align: right;
+}
+
+.importValue {
+    display: flex;
+    flex-direction: row;
+    align-items: baseline;
+    margin-top: 5rem;
+    font-size: 11rem;
+}
+
+.importValue strong {
+    margin-left: 6rem;
+}
+
+.surplus {
+    color: #a4e7a3;
+}
+
+.deficit {
+    color: #ffaba2;
+}
+
 .throttled,
 .stopped {
     color: #ffce78;

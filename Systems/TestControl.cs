@@ -23,6 +23,45 @@ namespace DynamicWindSolar.Systems
 
         internal static bool AutomaticFronts { get; private set; } = true;
 
+        internal sealed class UpkeepLog
+        {
+            private RunningCostMode m_Mode;
+            private double m_ChangedAt;
+            private int m_Next;
+
+            internal void Schedule(RunningCostMode mode)
+            {
+                m_Mode = mode;
+                m_ChangedAt = Time.realtimeSinceStartupAsDouble;
+                m_Next = 5;
+            }
+
+            internal void ModeChanged(RunningCostMode mode)
+            {
+                if (m_Mode != mode)
+                    Schedule(mode);
+            }
+
+            internal void Poll(Func<(double Base, double Charged, int GameUpkeep)> read)
+            {
+                if (m_Next == 0 || Time.realtimeSinceStartupAsDouble - m_ChangedAt < m_Next)
+                    return;
+
+                int delay = m_Next;
+                m_Next = delay == 5 ? 20 : 0;
+                try
+                {
+                    var (baseCost, charged, gameUpkeep) = read();
+                    Mod.Log.Info($"Test control | upkeep +{delay}s | mode={m_Mode}, renewable base={baseCost:F0}, " +
+                        $"renewable charged={charged:F0}, electricity service upkeep={gameUpkeep}");
+                }
+                catch (Exception e)
+                {
+                    Mod.Log.Warn($"Test control | upkeep +{delay}s | mode={m_Mode}, estimate unavailable: {e.Message}");
+                }
+            }
+        }
+
         internal static void Clear()
         {
             s_Fronts.Clear();

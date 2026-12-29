@@ -8,6 +8,7 @@ using Colossal.Serialization.Entities;
 using Colossal.UI.Binding;
 using Game;
 using Game.Buildings;
+using Game.City;
 using Game.Common;
 using Game.Prefabs;
 using Game.Prefabs.Climate;
@@ -187,6 +188,11 @@ namespace DynamicWindSolar.Systems
         private PrefabSystem m_Prefabs;
         private EntityQuery m_Producers;
         private EntityQuery m_ElectricityParameters;
+        private EntityQuery m_TradeParameters;
+        private EntityQuery m_EconomyParameters;
+        private CitySystem m_City;
+        private CityServiceBudgetSystem m_Budget;
+        private RunningCostSystem m_Costs;
         private bool m_Loaded;
         private bool m_RefreshOnOpen;
         private uint? m_LastRefresh;
@@ -196,6 +202,11 @@ namespace DynamicWindSolar.Systems
         private readonly List<Model> m_Models = new List<Model>();
         private readonly List<(Entity Prefab, float Height)> m_TurbineHeights = new List<(Entity, float)>();
         private readonly List<Turbine> m_Turbines = new List<Turbine>();
+        private readonly List<(Entity Plant, Entity Prefab, double Output)> m_MoneyPlants =
+            new List<(Entity, Entity, double)>();
+#if TESTCONTROL
+        private readonly TestControl.UpkeepLog m_UpkeepLog = new TestControl.UpkeepLog();
+#endif
         private readonly List<int> m_PendingRestarts = new List<int>();
         private readonly Dictionary<Entity, uint> m_Restarts = new Dictionary<Entity, uint>();
         private readonly Dictionary<long, WeatherModel.Sample> m_RefinedWeather = new Dictionary<long, WeatherModel.Sample>();
@@ -268,10 +279,18 @@ namespace DynamicWindSolar.Systems
                 ComponentType.Exclude<Deleted>(),
                 ComponentType.Exclude<Temp>());
             m_ElectricityParameters = GetEntityQuery(ComponentType.ReadOnly<ElectricityParameterData>());
+            m_TradeParameters = GetEntityQuery(ComponentType.ReadOnly<OutsideTradeParameterData>());
+            m_EconomyParameters = GetEntityQuery(ComponentType.ReadOnly<EconomyParameterData>());
+            m_City = World.GetOrCreateSystemManaged<CitySystem>();
+            m_Budget = World.GetOrCreateSystemManaged<CityServiceBudgetSystem>();
+            m_Costs = World.GetOrCreateSystemManaged<RunningCostSystem>();
 
             AddBinding(m_Forecast = new ValueBinding<string>(Group, "forecast", EmptyForecast));
             AddBinding(m_PanelOpen = new ValueBinding<bool>(Group, "panelOpen", false));
             AddBinding(new TriggerBinding(Group, "togglePanel", TogglePanel));
+            // The game's upkeep row ignores usage scaling for money, although the city budget applies it.
+            var selection = World.GetOrCreateSystemManaged<Game.UI.InGame.SelectedInfoUISystem>();
+            AddUpdateBinding(new GetterValueBinding<double>(Group, "upkeepSaving", () => ReadSelectedUpkeep(selection.selectedEntity)));
             AddBinding(m_Notice = new ValueBinding<string>(Group, "notice", string.Empty));
             AddBinding(new TriggerBinding(Group, "dismissNotice", () => m_NoticeEnd = 0));
         }
@@ -279,6 +298,7 @@ namespace DynamicWindSolar.Systems
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
             m_Loaded = false;
+            m_NextUpkeepRefresh = 0;
             m_LastRefresh = null;
             m_MapWindVersion = null;
             m_RefreshOnOpen = false;
@@ -286,6 +306,7 @@ namespace DynamicWindSolar.Systems
             m_Models.Clear();
             m_TurbineHeights.Clear();
             m_Turbines.Clear();
+            m_MoneyPlants.Clear();
             m_PendingRestarts.Clear();
             m_Restarts.Clear();
             m_RefinedWeather.Clear();
@@ -313,6 +334,9 @@ namespace DynamicWindSolar.Systems
             {
                 FeatureFailures.Reset();
                 Mod.Log.Info("City loaded.");
+#if TESTCONTROL
+                m_UpkeepLog.Schedule(Mod.Options.RunningCosts);
+#endif
                 m_TurbineSystem.ApplyLoadedStormProtection(Mod.Options);
             }
         }
@@ -368,6 +392,11 @@ namespace DynamicWindSolar.Systems
 
         internal void ApplySettings(Settings settings)
         {
+            m_NextUpkeepRefresh = 0;
+#if TESTCONTROL
+            if (m_Loaded)
+                m_UpkeepLog.ModeChanged(settings.RunningCosts);
+#endif
             m_LastRefresh = null;
             m_Restarts.Clear();
             if (FeatureFailures.NoticeUnavailable)
@@ -491,6 +520,9 @@ namespace DynamicWindSolar.Systems
             if (!m_Loaded || settings == null)
                 return;
 
+#if TESTCONTROL
+            m_UpkeepLog.Poll(ReadBudgetCheck);
+#endif
             m_Weather.CheckTimeline(m_Simulation.frameIndex);
             m_TurbineSystem.UpdateWhilePaused(settings);
             if (!FeatureFailures.Disabled(Feature.Forecast))
@@ -689,6 +721,7 @@ namespace DynamicWindSolar.Systems
         private void ReadPlants(Settings settings, NativeArray<Wind> map, bool open)
         {
             m_Turbines.Clear();
+            m_MoneyPlants.Clear();
             m_PendingRestarts.Clear();
             m_EffectiveSolarCapacity = 0;
             foreach (var model in m_Models)
@@ -735,6 +768,7 @@ namespace DynamicWindSolar.Systems
                     float fraction = efficiency == 0f || storm.Factor == 0f || ratedWind == 0 || ratedSolar == 0
                         ? 0f : TurbineSystem.WindFraction(measuredWind, windData.m_MaximumWind);
                     var (wind, solar) = CurrentOutput(producer, ratedWind, ratedSolar, fraction, efficiency, storm.Factor, m_CurrentSun);
+                    m_MoneyPlants.Add((entity, prefab, wind + solar));
                     windNow = wind;
                     if (math.isfinite(wind))
                         m_NowWind += wind;
@@ -792,10 +826,10 @@ namespace DynamicWindSolar.Systems
         }
 
         // The name from the game's build menu, or a readable asset name for custom turbines without one.
-        private string ReadName(Entity prefab)
+        private string ReadName(Entity prefab, string fallback = "Wind turbine")
         {
             if (!m_Prefabs.TryGetPrefab<PrefabBase>(prefab, out var asset))
-                return "Wind turbine";
+                return fallback;
             var names = Game.SceneFlow.GameManager.instance.localizationManager.activeDictionary;
             if (names != null && names.TryGetValue($"Assets.NAME[{asset.name}]", out string name) && !string.IsNullOrWhiteSpace(name))
                 return name;
@@ -1547,6 +1581,7 @@ namespace DynamicWindSolar.Systems
             json.WritePropertyName("sunshineHours");
             json.WriteValue(Known(hours * (1 - season.z)));
             json.WriteEndObject();
+            WriteMoney(json);
 
             float baseSpeed = speed / m_WindStrength;
             var (prevailingStrength, prevailingDirection) = WeatherModel.PrevailingWind(settings, season);
