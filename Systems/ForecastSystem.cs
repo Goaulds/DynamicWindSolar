@@ -190,7 +190,6 @@ namespace DynamicWindSolar.Systems
         private bool m_Loaded;
         private bool m_RefreshOnOpen;
         private uint? m_LastRefresh;
-        private UpdateTimings m_RefreshTimings;
 
         private readonly Dictionary<Entity, Model> m_KnownModels = new Dictionary<Entity, Model>();
         private string m_ModelLocale;
@@ -221,11 +220,6 @@ namespace DynamicWindSolar.Systems
         private int m_FirstChartHour;
         private (float Speed, float Heading) m_MapWind;
         private uint? m_MapWindVersion;
-        private double m_FrameRateStart;
-        private float m_LongestFrame;
-        private int m_FrameCount;
-        private bool m_FrameRatePanelOpen;
-        private bool m_FrameRateStarted;
 
         private ClimatePrefab m_ClimatePrefab;
         private SeasonalClimate m_SeasonalClimate;
@@ -287,8 +281,6 @@ namespace DynamicWindSolar.Systems
             m_Loaded = false;
             m_LastRefresh = null;
             m_MapWindVersion = null;
-            m_RefreshTimings = default;
-            m_FrameRateStarted = false;
             m_RefreshOnOpen = false;
             m_KnownModels.Clear();
             m_Models.Clear();
@@ -338,8 +330,6 @@ namespace DynamicWindSolar.Systems
             {
                 m_RefinedWeather.Clear();
                 m_MapWindVersion = null;
-                m_RefreshTimings = default;
-                m_FrameRateStarted = false;
                 Array.Clear(m_ChartSamples, 0, m_ChartSamples.Length);
             }
             m_Notices.RemoveAll(notice => rollback ? notice.Kind != NoticeKind.Failure : notice.IsForecast);
@@ -380,12 +370,6 @@ namespace DynamicWindSolar.Systems
         {
             m_LastRefresh = null;
             m_Restarts.Clear();
-            if (!settings.DetailedLogging)
-            {
-                m_RefreshTimings = default;
-                m_FrameRateStarted = false;
-            }
-
             if (FeatureFailures.NoticeUnavailable)
                 return;
             try
@@ -576,9 +560,6 @@ namespace DynamicWindSolar.Systems
 
         private void UpdateForecast(Settings settings)
         {
-            if (settings.DetailedLogging)
-                RecordFrameRate();
-
             // The HUD remains visible when closed, so its badge still needs the short forecast.
             bool open = m_PanelOpen.value;
             if (!open && m_Forecast.observerCount == 0 && !settings.ForecastNotifications && !m_TurbineSystem.HasStormLimits)
@@ -632,38 +613,10 @@ namespace DynamicWindSolar.Systems
             }
             long start = Stopwatch.GetTimestamp();
             Refresh(settings, open);
-            if (settings.DetailedLogging)
-                m_RefreshTimings.Record("Forecast refresh", frame, start);
 
             // The open panel follows the city every second. In very large cities it slows down to keep its cost negligible.
             double seconds = (Stopwatch.GetTimestamp() - start) / (double)Stopwatch.Frequency;
             m_NextOpenRefresh = now + math.clamp(seconds / MaxRefreshLoad, OpenRefreshSeconds, 5);
-        }
-
-        private void RecordFrameRate()
-        {
-            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
-            bool open = m_PanelOpen.value;
-            double elapsed = now - m_FrameRateStart;
-            if (!m_FrameRateStarted || open != m_FrameRatePanelOpen || elapsed > 60)
-            {
-                // Start again so that open and closed panel readings are never mixed.
-                m_FrameRatePanelOpen = open;
-                m_FrameRateStarted = true;
-                m_FrameRateStart = now;
-                m_LongestFrame = 0f;
-                m_FrameCount = 0;
-                return;
-            }
-
-            m_FrameCount++;
-            m_LongestFrame = math.max(m_LongestFrame, UnityEngine.Time.unscaledDeltaTime);
-            if (elapsed < 20)
-                return;
-            Mod.Log.Info($"Frame rate | forecast panel open={open}, average={m_FrameCount / elapsed:F1} fps, longest frame={m_LongestFrame * 1000:F0} ms, simulation speed={m_Simulation.selectedSpeed:F0}.");
-            m_FrameRateStart = now;
-            m_LongestFrame = 0f;
-            m_FrameCount = 0;
         }
 
         private void Refresh(Settings settings, bool open)

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using Colossal.Serialization.Entities;
 using Game;
 using Game.Buildings;
@@ -123,11 +122,6 @@ namespace DynamicWindSolar.Systems
         private uint? m_DeferredWindVersion;
         private int m_WindDeferrals;
         private uint m_LastWindReadFrame;
-        private UpdateTimings m_UpdateTimings;
-        private UpdateTimings m_MapWaitTimings;
-        private UpdateTimings m_EntityWaitTimings;
-        private UpdateTimings m_TurbineLoopTimings;
-        private UpdateTimings m_RotorWriteTimings;
 
         private readonly HashSet<Entity> m_CheckedHubPrefabs = new HashSet<Entity>();
         private readonly Dictionary<Entity, (float Original, float Written)> m_OriginalRatedWinds =
@@ -181,11 +175,8 @@ namespace DynamicWindSolar.Systems
 
             uint frame = m_Simulation.frameIndex;
             m_Weather.CheckTimeline(frame);
-            long start = settings.DetailedLogging ? Stopwatch.GetTimestamp() : 0;
             UpdateTurbines(settings, frame, m_SettingsUpdatePending);
             m_Weather.ApplySolarClouds(settings);
-            if (settings.DetailedLogging)
-                m_UpdateTimings.Record("Turbine system update", frame, start);
         }
 
         internal void UpdateWhilePaused(Settings settings)
@@ -240,8 +231,6 @@ namespace DynamicWindSolar.Systems
             bool success;
             try
             {
-                bool timing = settings.DetailedLogging;
-                long start = timing ? Stopwatch.GetTimestamp() : 0;
                 var map = m_Wind.GetMap(readOnly: true, out var writer);
                 if (m_WindDeferrals < MaxWindDeferrals && !writer.IsCompleted)
                 {
@@ -250,8 +239,6 @@ namespace DynamicWindSolar.Systems
                 }
                 writer.Complete();
                 m_SettingsUpdatePending = false;
-                if (timing)
-                    m_MapWaitTimings.Record("Turbine map wait", frame, start);
                 if (m_ReadWindVersion != version)
                 {
                     m_ReadWindVersion = version;
@@ -272,7 +259,7 @@ namespace DynamicWindSolar.Systems
             {
                 try
                 {
-                    UpdateRotorSpeeds(frame, settings.DetailedLogging);
+                    UpdateRotorSpeeds();
                 }
                 catch (Exception e)
                 {
@@ -305,17 +292,10 @@ namespace DynamicWindSolar.Systems
 
         private bool ReadTurbines(Settings settings, uint frame, NativeArray<Wind> map, ref bool storm, ref bool rotors)
         {
-            bool timing = settings.DetailedLogging;
-            long start = timing ? Stopwatch.GetTimestamp() : 0;
             bool success = true;
             m_Turbines.CompleteDependency();
             EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
             using var turbines = m_Turbines.ToEntityArray(Allocator.Temp);
-            if (timing)
-            {
-                m_EntityWaitTimings.Record("Turbine entity dependency wait", frame, start);
-                start = Stopwatch.GetTimestamp();
-            }
 
             float cutOutMultiplier = CutOutMultiplier(settings);
             StormEvents shutdowns = default, restarts = default;
@@ -367,8 +347,6 @@ namespace DynamicWindSolar.Systems
                 }
             }
 
-            if (timing)
-                m_TurbineLoopTimings.Record("Turbine loop", frame, start);
             if (!storm)
                 return success;
             try
@@ -647,7 +625,7 @@ namespace DynamicWindSolar.Systems
             m_RotorSamples[prefab] = sample;
         }
 
-        private void UpdateRotorSpeeds(uint frame, bool timing)
+        private void UpdateRotorSpeeds()
         {
             foreach (var entry in m_RotorSamples)
             {
@@ -678,10 +656,7 @@ namespace DynamicWindSolar.Systems
             m_RotorSamples.Clear();
             m_RotorLimits.Clear();
             (m_RotorLimits, m_NextRotorLimits) = (m_NextRotorLimits, m_RotorLimits);
-            long start = timing ? Stopwatch.GetTimestamp() : 0;
             ApplyMeshFactors();
-            if (timing)
-                m_RotorWriteTimings.Record("Turbine rotor writes", frame, start);
             m_MeshFactors.Clear();
         }
 
@@ -870,8 +845,6 @@ namespace DynamicWindSolar.Systems
                 m_ReportedStormSaveFailure = false;
                 m_ReportedStormRestoreFailure = false;
             }
-            if (settings?.DetailedLogging != true)
-                m_UpdateTimings = m_MapWaitTimings = m_EntityWaitTimings = m_TurbineLoopTimings = m_RotorWriteTimings = default;
             if (settings?.StormControl != true)
             {
                 int count = ReleaseStormLimits();
@@ -909,7 +882,6 @@ namespace DynamicWindSolar.Systems
             m_ProcessedWindVersion = m_ReadWindVersion = m_DeferredWindVersion = null;
             m_WindDeferrals = 0;
             m_LastWindReadFrame = 0;
-            m_UpdateTimings = m_MapWaitTimings = m_EntityWaitTimings = m_TurbineLoopTimings = m_RotorWriteTimings = default;
         }
 
         internal void ResetWeatherHistory()

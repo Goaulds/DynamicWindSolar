@@ -69,7 +69,7 @@ namespace DynamicWindSolar
                 (nameof(Settings.ForecastUncertainty), "Forecast uncertainty",
                     "Applies only to predictions. Actual weather runs independently. Default is 50%."),
                 (nameof(Settings.DetailedLogging), "Detailed logging",
-                    "Off by default. Adds periodic wind and power readings, frame rates and update timings."),
+                    "Off by default. Adds periodic wind and power readings to the log."),
                 (nameof(Settings.ResetToDefaults), "Reset to defaults",
                     "Restore all Dynamic Wind & Solar settings to their defaults."),
                 (nameof(Settings.CreateBugReport), "Create bug report",
