@@ -27,7 +27,7 @@ Configure wind, storm protection, solar cloud effects and warnings in Options.
 - The [source code](https://github.com/Goaulds/DynamicWindSolar) is public for reading. Reuse requires permission from Goaulds.
 - Expect lulls. Plan for backup power, batteries or imports.
 - You can add or remove the mod at any time. It adds no data of its own to your saves. In our test, a city saved during a storm loaded without the mod and was back to normal within about a minute.
-- Light on performance: in a test city of 130,000 residents with 40 turbines, the frame rate was the same with and without the mod (31 to 32 fps). A turbine update took under 1 ms on average, about twice a second at high game speed.
+- Light on performance: in a test city of 130,000 residents with 40 turbines, we measured no frame rate drop (about 130 fps without the mod, 139 with it, on low graphics). A turbine update took under 1 ms on average, about twice a second at high game speed.
 - Rotor speed is adjusted per turbine model, not per building.
 - Storm protection also stops solar panels mounted on an upgraded turbine.
 - The mod icon was made with AI. The screenshots are from the game.

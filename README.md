@@ -41,12 +41,13 @@ Tested in a city with about 130,000 residents, 40 wind turbines and a solar plan
 | The same save loaded **with** the mod again | Storm protection was active right after loading |
 | Full storm: 40 turbines, wind up to 83 km/h, cut-out set to 150% | The forecast said up to 31 would stop, and 31 stopped. Wind power fell from 293 MW to 18 MW. All 31 restarted in groups as the wind eased |
 
-**Performance** in the same city, with the mod and detailed logging on:
+**Performance** in the same city, with detailed logging on:
 
 | Measured | Value |
 |---|---|
-| Frame rate without the mod, top game speed | 31 to 32 fps |
-| Frame rate with the mod, same city and speed | about 31 to 32 fps, no measurable drop |
+| Low graphics, VSync off, top game speed, without the mod | about 130 fps |
+| Same settings with the mod | 139 to 140 fps, so no measurable drop |
+| High graphics, with and without the mod | 31 to 32 fps both times |
 | Opening the forecast panel | no visible change in frame rate |
 | Turbine update, about twice a second at high game speed | under 1 ms on average, rare peaks up to 12 ms |
 | Forecast refresh | about 2 to 3 ms on average, one peak of 15 ms |
