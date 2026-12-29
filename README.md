@@ -6,6 +6,14 @@ A Cities: Skylines II mod by **Goaulds**. Wind changes, turbines respond, and cl
 
 **Found a bug?** Write to [Goaulds.Mod@gmail.com](mailto:Goaulds.Mod@gmail.com) or use the [GitHub form](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml)
 
+## Install
+
+- **Recommended: [Paradox Mods](https://mods.paradoxplaza.com/mods/175086/Windows)**. It installs from inside the game and updates by itself.
+- **Manual: [download the ZIP](https://github.com/Goaulds/DynamicWindSolar/releases/latest)**, close the game, and extract the `DynamicWindSolar` folder into
+  `%USERPROFILE%\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods`
+
+Use only one of the two. A manual install does not update by itself. Support is for the current official version of the game.
+
 ## What it does
 
 - **Dynamic and seasonal wind** based on the map's prevailing wind and monthly climate averages
