@@ -24,12 +24,15 @@ In the base game the wind never changes, and an overcast sky barely affects sola
 Configure wind, storm protection, solar cloud effects and warnings in Options.
 
 ## Good to know
-- The source code is public for reading. Reuse requires permission from Goaulds.
+- The [source code](https://github.com/Goaulds/DynamicWindSolar) is public for reading. Reuse requires permission from Goaulds.
 - Expect lulls. Plan for backup power, batteries or imports.
 - The mod adds no data of its own to your saves.
 - Rotor speed is adjusted per turbine model, not per building.
 - Storm protection also stops solar panels mounted on an upgraded turbine.
 - The mod icon was made with AI. The screenshots are from the game.
+
+## Problems
+Create a bug report in Options and attach it to an [issue on GitHub](https://github.com/Goaulds/DynamicWindSolar/issues).
 
 ## Support
 This mod is free and will stay free. If you enjoy it, you can support my work on [Ko-fi](https://ko-fi.com/goaulds).
@@ -42,6 +45,7 @@ This mod is free and will stay free. If you enjoy it, you can support my work on
 	<Screenshot Value="Properties/Screenshots/5-after-the-storm.jpg" />
 	<Tag Value="Code Mod" />
 	<ForumLink Value="" />
+	<ExternalLink Type="github" Url="https://github.com/Goaulds/DynamicWindSolar" />
 	<ExternalLink Type="kofi" Url="https://ko-fi.com/goaulds" />
 	<ModVersion Value="1.0.0" />
 	<GameVersion Value="1.7.*" />
