@@ -112,6 +112,10 @@ namespace DynamicWindSolar
         public string BugReportResult => m_BugReportResult;
 
         [SettingsUISection(Main, Support)]
+        [SettingsUIButton]
+        public bool OpenBugReportPage { set => UnityEngine.Application.OpenURL(BugReport.IssuePage); }
+
+        [SettingsUISection(Main, Support)]
         public bool DetailedLogging { get; set; }
 
         [SettingsUISection(Main, Support)]
