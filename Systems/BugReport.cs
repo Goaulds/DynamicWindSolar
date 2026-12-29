@@ -36,6 +36,9 @@ namespace DynamicWindSolar.Systems
         // Names are read on the main thread while one report is collected.
         private static readonly Dictionary<string, int> s_HiddenNames = new Dictionary<string, int>(StringComparer.Ordinal);
 
+        internal const string Email = "Goaulds.Mod@gmail.com";
+        internal const string EmailLink = "mailto:" + Email + "?subject=Dynamic%20Wind%20%26%20Solar%20bug%20report" +
+            "&body=What%20happened%3F%0D%0A%0D%0A%0D%0APlease%20attach%20the%20DynamicWindSolar-report%20file.";
         internal const string IssuePage = "https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml";
 
         internal static string Create(Settings settings)
@@ -73,7 +76,7 @@ namespace DynamicWindSolar.Systems
         private static string Collect(Settings settings, DateTime utc)
         {
             using var report = new StringWriter(CultureInfo.InvariantCulture);
-            report.WriteLine("Send this file here: " + IssuePage);
+            report.WriteLine($"Send this file to {Email} or attach it here: {IssuePage}");
             Section(report, "Header", section =>
             {
                 section.WriteLine("Dynamic Wind & Solar bug report");

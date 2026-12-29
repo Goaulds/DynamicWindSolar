@@ -113,6 +113,10 @@ namespace DynamicWindSolar
 
         [SettingsUISection(Main, Support)]
         [SettingsUIButton]
+        public bool EmailBugReport { set => UnityEngine.Application.OpenURL(BugReport.EmailLink); }
+
+        [SettingsUISection(Main, Support)]
+        [SettingsUIButton]
         public bool OpenBugReportPage { set => UnityEngine.Application.OpenURL(BugReport.IssuePage); }
 
         [SettingsUISection(Main, Support)]

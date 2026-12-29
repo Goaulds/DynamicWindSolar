@@ -75,10 +75,12 @@ namespace DynamicWindSolar
                 (nameof(Settings.CreateBugReport), "Create bug report",
                     "Creates a text file with your settings, enabled mods, turbine state and recent errors, and opens its folder. " +
                     "Custom asset and mod names may appear and may contain identifying information. Nothing is uploaded. " +
-                    "Read the file, then attach it to a bug report with the Send bug report button."),
+                    "Read the file, then send it with one of the buttons below."),
                 (nameof(Settings.BugReportResult), "Bug report status", "Shows the result of the last report attempt."),
-                (nameof(Settings.OpenBugReportPage), "Send bug report",
-                    "Opens the bug report page on GitHub in your browser. Drag the report file onto the form. A free GitHub account is required."),
+                (nameof(Settings.EmailBugReport), "Send report by email",
+                    $"Opens your email app. Attach the report file and describe what happened. You can also write to {Systems.BugReport.Email} from any email account."),
+                (nameof(Settings.OpenBugReportPage), "Report on GitHub",
+                    "Opens the public bug report form in your browser. Drag the report file onto the form. A free GitHub account is required."),
                 (nameof(Settings.Version), "Version", "The installed mod version.")
             })
             {

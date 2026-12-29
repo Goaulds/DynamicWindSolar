@@ -4,7 +4,7 @@ A Cities: Skylines II mod by **Goaulds**. Wind changes, turbines respond, and cl
 
 ![A storm front reaches a wind farm](Properties/Screenshots/1-storm-arrives.jpg)
 
-**Found a bug?** [Send a bug report](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml)
+**Found a bug?** Write to [Goaulds.Mod@gmail.com](mailto:Goaulds.Mod@gmail.com) or use the [GitHub form](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml)
 
 ## What it does
 
@@ -53,14 +53,17 @@ These numbers come from one PC and one city. As with any mod, keep a backup of c
 
 ## Found a bug? Send it here
 
-**➡️ [Open the bug report form](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml)** (a free GitHub account is required)
+- 📧 **Email: [Goaulds.Mod@gmail.com](mailto:Goaulds.Mod@gmail.com)** (no GitHub account needed)
+- 🐙 **[Bug report form on GitHub](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml)** (free account required, reports are public)
+
+How to make a report:
 
 1. In the game, open **Options > Dynamic Wind & Solar > Support** and click **Create bug report**. The folder with the report file opens.
 2. Read the file. It can contain names of custom assets and mods.
-3. Click **Send bug report** in the same place, or use the link above.
-4. Describe what happened and drag the report file onto the form.
+3. Click **Send report by email** or **Report on GitHub**.
+4. Describe what happened and attach the report file.
 
-Reports on this page are public. The mod uploads nothing by itself.
+The mod uploads nothing by itself.
 
 ## Source code
 
