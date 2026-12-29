@@ -17,6 +17,14 @@ Natural disasters stay as in the base game. Turbines do not react to tornadoes i
 
 ![Forecast of a storm shutdown](Properties/Screenshots/2-storm-forecast.jpg)
 
+## Click a turbine to see its data
+
+Select any wind turbine to see its status, the wind at its height, its output, its storm limits and its full power curve.
+
+![Turbine panels: running on the left, stopped by storm protection on the right](docs/img/turbine-panels.png)
+
+*Left: running at full power. Right: stopped by a storm, waiting for the wind to ease. Cut-out was set to 150% here; the default is 200%.*
+
 A full illustrated guide is in [`docs/index.html`](docs/index.html). Download the repository to open it in a browser.
 
 ## Reporting a problem
