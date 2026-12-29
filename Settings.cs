@@ -9,11 +9,11 @@ namespace DynamicWindSolar
     public enum RunningCostMode { BaseGame, Balanced, Custom }
 
     [FileLocation(nameof(DynamicWindSolar))]
-    [SettingsUIGroupOrder(Wind, Turbines, CloudsAndSolar, Costs, Fronts, Forecast, General, Support)]
-    [SettingsUIShowGroupName(Wind, Turbines, CloudsAndSolar, Costs, Fronts, Forecast, General, Support)]
+    [SettingsUIGroupOrder(Wind, Turbines, CloudsAndSolar, Costs, Fronts, Forecast, Tips, General, Support)]
+    [SettingsUIShowGroupName(Wind, Turbines, CloudsAndSolar, Costs, Fronts, Forecast, Tips, General, Support)]
     public sealed class Settings : ModSetting
     {
-        internal const string ReleaseVersion = "1.1.0";
+        internal const string ReleaseVersion = "1.2.0";
         internal const string Main = "Main";
         internal const string Wind = "Wind";
         internal const string Turbines = "Turbines";
@@ -21,6 +21,7 @@ namespace DynamicWindSolar
         internal const string Costs = "Costs";
         internal const string Fronts = "WeatherFronts";
         internal const string Forecast = "Forecast";
+        internal const string Tips = "Tips";
         internal const string General = "General";
         internal const string Support = "Support";
         private string m_BugReportResult = string.Empty;
@@ -68,6 +69,30 @@ namespace DynamicWindSolar
         [SettingsUISection(Main, Turbines)]
         public bool RealisticRotorSpeed { get; set; }
 
+        [SettingsUISection(Main, Turbines)]
+        public bool WindDependentNoise { get; set; }
+
+        [SettingsUISection(Main, Turbines)]
+        public bool SmallTurbineDifferences { get; set; }
+
+        [SettingsUISection(Main, Turbines)]
+        public bool LocalGusts { get; set; }
+
+        [SettingsUISection(Main, Turbines)]
+        public bool WindShadow { get; set; }
+
+        [SettingsUIHidden]
+        public bool WindShadowNoticeAnswered { get; set; }
+
+        [SettingsUISection(Main, Turbines)]
+        [SettingsUIDisableByCondition(typeof(Settings), nameof(IsWindShadowOff))]
+        [SettingsUISlider(min = 10, max = 100, step = 10, unit = Unit.kPercentage)]
+        public int WindShadowStrength { get; set; }
+
+        [SettingsUISection(Main, Turbines)]
+        // Keep the existing settings key for players who changed the placement toggle.
+        public bool ShowWindShadowWhenPlacing { get; set; }
+
         [SettingsUISection(Main, CloudsAndSolar)]
         public bool PassingClouds { get; set; }
 
@@ -102,6 +127,34 @@ namespace DynamicWindSolar
         [SettingsUISection(Main, Forecast)]
         [SettingsUISlider(min = 0, max = 100, step = 10, unit = Unit.kPercentage)]
         public int ForecastUncertainty { get; set; }
+
+        [SettingsUISection(Main, Tips)]
+        [SettingsUIMultilineText]
+        public string CompareAverageTip => string.Empty;
+
+        [SettingsUISection(Main, Tips)]
+        [SettingsUIMultilineText]
+        public string SpaceRowsTip => string.Empty;
+
+        [SettingsUISection(Main, Tips)]
+        [SettingsUIMultilineText]
+        public string MixSitesTip => string.Empty;
+
+        [SettingsUISection(Main, Tips)]
+        [SettingsUIMultilineText]
+        public string TrySmallerTurbinesTip => string.Empty;
+
+        [SettingsUISection(Main, Tips)]
+        [SettingsUIMultilineText]
+        public string MixSizesTip => string.Empty;
+
+        [SettingsUISection(Main, Tips)]
+        [SettingsUIMultilineText]
+        public string CheckWindShadowTip => string.Empty;
+
+        [SettingsUISection(Main, Tips)]
+        [SettingsUIMultilineText]
+        public string AddSolarTip => string.Empty;
 
         [SettingsUISection(Main, General)]
         [SettingsUIButton]
@@ -146,6 +199,7 @@ namespace DynamicWindSolar
 
         public bool IsDynamicWindOff() => !DynamicWind;
         public bool IsStormControlOff() => !StormControl;
+        public bool IsWindShadowOff() => !WindShadow;
         public bool IsEnhancedSolarLossOff() => !EnhancedSolarLoss;
         public bool IsCustomRunningCostOff() => RunningCosts != RunningCostMode.Custom;
 
@@ -168,6 +222,12 @@ namespace DynamicWindSolar
             StormControl = true;
             CutOutWind = 200;
             RealisticRotorSpeed = true;
+            WindDependentNoise = true;
+            SmallTurbineDifferences = true;
+            LocalGusts = true;
+            WindShadow = true;
+            WindShadowStrength = 50;
+            ShowWindShadowWhenPlacing = true;
             PassingClouds = true;
             SeasonalSunshine = true;
             EnhancedSolarLoss = true;

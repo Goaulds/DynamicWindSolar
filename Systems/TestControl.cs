@@ -10,6 +10,7 @@ namespace DynamicWindSolar.Systems
     /// <summary>
     /// Development builds only. Reads weather commands from ModsData/DynamicWindSolar/weather-test.txt whenever the file changes.
     /// Each version of the file replaces all earlier commands:
+    ///   notice                                                    reopen the wind shadow update warning
     ///   auto off                                                  no random fronts
     ///   front at=now|HH:mm|+hours strength=1.8 turn=120 clouds=0.5 hours=4
     /// </summary>
@@ -117,6 +118,11 @@ namespace DynamicWindSolar.Systems
             {
                 AutomaticFronts = parts[1] == "on";
                 Mod.Log.Info($"Test control | automatic fronts={AutomaticFronts}");
+                return;
+            }
+            if (parts[0] == "notice" && parts.Length == 1)
+            {
+                Mod.GetSystem<ForecastSystem>()?.RequestWindShadowNotice();
                 return;
             }
             if (parts[0] != "front")

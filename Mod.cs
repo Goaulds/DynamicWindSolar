@@ -5,6 +5,7 @@ using Game.Modding;
 using Game.SceneFlow;
 using Game.Serialization;
 using Game.Simulation;
+using Game.UI.Tooltip;
 using Unity.Entities;
 
 namespace DynamicWindSolar
@@ -16,6 +17,7 @@ namespace DynamicWindSolar
 
         private static World s_World;
         private static object s_AppliedSimulationSettings;
+        private static bool s_SettingsUpdatePending;
         private Localization m_Localization;
 
         internal static Settings Options { get; private set; }
@@ -40,12 +42,17 @@ namespace DynamicWindSolar
             updateSystem.UpdateAfter<WindSystemExtension, WindSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<DiagnosticsSystem, WindSystemExtension>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<TurbineSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<SolarCloudApplySystem, TurbineSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateBefore<SolarCloudApplySystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<SolarCloudRestoreSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateBefore<StormRotorStopSystem, Game.Rendering.ObjectInterpolateSystem>(SystemUpdatePhase.Rendering);
+            updateSystem.UpdateAfter<StormRotorRestoreSystem, Game.Rendering.ObjectInterpolateSystem>(SystemUpdatePhase.Rendering);
             updateSystem.UpdateBefore<RunningCostOwnershipSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<RunningCostSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<HazardCloudSuspendSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<HazardCloudRestoreSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<ForecastSystem>(SystemUpdatePhase.UIUpdate);
+            updateSystem.UpdateAfter<WindShadowTooltipSystem, TempRenewableElectricityProductionTooltipSystem>(SystemUpdatePhase.UITooltip);
             s_World.GetOrCreateSystemManaged<TurbineInfoSection>();
             updateSystem.UpdateBefore<PreSerialize<WindSystemExtension>>(SystemUpdatePhase.Serialize);
             updateSystem.UpdateBefore<PreSerialize<TurbineSystem>>(SystemUpdatePhase.Serialize);
@@ -57,23 +64,36 @@ namespace DynamicWindSolar
         {
             if (s_World == null || !s_World.IsCreated)
                 return;
+            // Settings callbacks can arrive while the save job is still using the cleaned components.
+            s_SettingsUpdatePending = GetSystem<WindSystemExtension>()?.SaveInProgress == true;
+            if (s_SettingsUpdatePending)
+                return;
 
+            var cleanup = new Cleanup();
             object simulationSettings = SimulationSettings(Options);
             if (!Equals(simulationSettings, s_AppliedSimulationSettings))
             {
-                s_World.GetExistingSystemManaged<WindSystemExtension>()?.ApplySettings(Options);
-                s_World.GetExistingSystemManaged<TurbineSystem>()?.ApplySettings(Options);
+                cleanup.Run("weather settings", () => GetSystem<WindSystemExtension>()?.ApplySettings(Options));
+                cleanup.Run("turbine settings", () => GetSystem<TurbineSystem>()?.ApplySettings(Options));
                 s_AppliedSimulationSettings = simulationSettings;
             }
-            s_World.GetExistingSystemManaged<RunningCostSystem>()?.ApplySettings(Options);
-            s_World.GetExistingSystemManaged<ForecastSystem>()?.ApplySettings(Options);
+            cleanup.Run("running cost settings", () => GetSystem<RunningCostSystem>()?.ApplySettings(Options));
+            cleanup.Run("forecast settings", () => GetSystem<ForecastSystem>()?.ApplySettings(Options));
+            cleanup.Report("Applying settings");
             LogSettings();
+        }
+
+        internal static void ApplyPendingSettings()
+        {
+            if (s_SettingsUpdatePending)
+                SettingsChanged();
         }
 
         private static object SimulationSettings(Settings settings) =>
             (settings.DynamicWind, settings.WindStrength, settings.PrevailingDirectionOffset, settings.SeasonalWind,
                 settings.WindVariation, settings.WindDirectionRange, settings.HubHeight, settings.StormControl,
-                settings.CutOutWind, settings.RealisticRotorSpeed, settings.PassingClouds, settings.SeasonalSunshine,
+                settings.CutOutWind, settings.RealisticRotorSpeed, settings.WindDependentNoise, settings.SmallTurbineDifferences, settings.LocalGusts,
+                settings.WindShadow, settings.WindShadowStrength, settings.PassingClouds, settings.SeasonalSunshine,
                 settings.EnhancedSolarLoss, settings.OvercastSolarLoss, settings.WeatherFronts, settings.DetailedLogging);
 
         internal static void Notify(NoticeKind kind, string message)
@@ -91,7 +111,11 @@ namespace DynamicWindSolar
                 $"prevailing offset={settings.PrevailingDirectionOffset} degrees, seasonal wind={settings.SeasonalWind}, " +
                 $"variation={settings.WindVariation}%, direction range={settings.WindDirectionRange} degrees, " +
                 $"hub height={settings.HubHeight}, storm control={settings.StormControl}, cut-out={settings.CutOutWind}%, " +
-                $"realistic rotor speed={settings.RealisticRotorSpeed}, passing clouds={settings.PassingClouds}, " +
+                $"realistic rotor speed={settings.RealisticRotorSpeed}, wind-dependent noise={settings.WindDependentNoise}, " +
+                $"turbine differences={settings.SmallTurbineDifferences}, " +
+                $"local gusts={settings.LocalGusts}, wind shadow={settings.WindShadow}, shadow strength={settings.WindShadowStrength}%, " +
+                $"show wind details when placing={settings.ShowWindShadowWhenPlacing}, " +
+                $"passing clouds={settings.PassingClouds}, " +
                 $"seasonal sunshine={settings.SeasonalSunshine}, enhanced solar loss={settings.EnhancedSolarLoss}, " +
                 $"overcast solar loss={settings.OvercastSolarLoss}%, fronts={settings.WeatherFronts}, " +
                 $"running costs={settings.RunningCosts}, custom running cost={settings.CustomRunningCost}%, " +
@@ -102,26 +126,30 @@ namespace DynamicWindSolar
 
         public void OnDispose()
         {
-            if (s_World != null && s_World.IsCreated)
-            {
-                s_World.GetExistingSystemManaged<RunningCostSystem>()?.ApplySettings(null);
-                s_World.GetExistingSystemManaged<WindSystemExtension>()?.ApplySettings(null);
-                s_World.GetExistingSystemManaged<TurbineSystem>()?.ApplySettings(null);
-            }
+            var cleanup = new Cleanup();
+            cleanup.Run("wind shadow notice", () => GetSystem<ForecastSystem>()?.CloseWindShadowNotice());
+            cleanup.Run("running costs", () => GetSystem<RunningCostSystem>()?.ApplySettings(null));
+            cleanup.Run("weather", () => GetSystem<WindSystemExtension>()?.ApplySettings(null));
+            cleanup.Run("turbines", () => GetSystem<TurbineSystem>()?.ApplySettings(null));
             s_World = null;
+            s_SettingsUpdatePending = false;
 
             if (Options != null)
             {
-                Options.UnregisterInOptionsUI();
+                cleanup.Run("options panel", Options.UnregisterInOptionsUI);
                 Options = null;
             }
             if (m_Localization != null)
             {
-                var localizationManager = GameManager.instance.localizationManager;
-                foreach (var locale in localizationManager.GetSupportedLocales())
-                    localizationManager.RemoveSource(locale, m_Localization);
+                cleanup.Run("localization", () =>
+                {
+                    var localizationManager = GameManager.instance.localizationManager;
+                    foreach (var locale in localizationManager.GetSupportedLocales())
+                        cleanup.Run("localization source", () => localizationManager.RemoveSource(locale, m_Localization));
+                });
                 m_Localization = null;
             }
+            cleanup.Report("Mod disposal");
         }
     }
 }

@@ -19,15 +19,20 @@ namespace DynamicWindSolar.Systems
             public double Output;
         }
 
-        private Entity m_UpkeepSelection;
+        private (Entity Plant, Entity Prefab, Entity Service) m_UpkeepSelection;
         private double m_NextUpkeepRefresh;
         private double m_UpkeepSaving;
 
-        private RenewableUpkeep ReadUpkeep()
+        private bool TryReadUpkeep(out RenewableUpkeep upkeep)
         {
+            upkeep = default;
             m_EconomyParameters.CompleteDependency();
-            return new RenewableUpkeep(EntityManager, m_City.City, m_Budget, m_Costs,
-                GetBufferLookup<Game.Companies.Employee>(true), m_EconomyParameters.GetSingleton<EconomyParameterData>());
+            if (!m_EconomyParameters.TryGetSingleton<EconomyParameterData>(out var economy))
+                return false;
+
+            upkeep = new RenewableUpkeep(EntityManager, m_City.City, m_Budget, m_Costs,
+                GetBufferLookup<Game.Companies.Employee>(true), economy);
+            return true;
         }
 
         private void WriteMoney(JsonTextWriter json)
@@ -36,28 +41,33 @@ namespace DynamicWindSolar.Systems
                 return;
 
             var models = new Dictionary<Entity, MoneyModel>();
-            double baseCost = 0, charged = 0;
+            double baseCost = 0, charged = 0, outputNow = 0;
             OutsideTradeParameterData trade;
             try
             {
                 m_TradeParameters.CompleteDependency();
-                trade = m_TradeParameters.GetSingleton<OutsideTradeParameterData>();
-                if (!math.isfinite(trade.m_ElectricityExportPrice) || !math.isfinite(trade.m_ElectricityImportPrice))
+                if (!m_TradeParameters.TryGetSingleton(out trade) ||
+                    !math.isfinite(trade.m_ElectricityExportPrice) || !math.isfinite(trade.m_ElectricityImportPrice) ||
+                    !TryReadUpkeep(out var upkeep))
                     return;
 
-                var upkeep = ReadUpkeep();
                 foreach (var (plant, prefab, output) in m_MoneyPlants)
                 {
+                    if (!RenewableUpkeep.TryGetPlantService(EntityManager, plant, out var currentPrefab, out var service) ||
+                        currentPrefab != prefab)
+                        return;
+
                     if (!models.TryGetValue(prefab, out var model))
                     {
                         string name = m_KnownModels.TryGetValue(prefab, out var windModel)
                             ? windModel.Name : ReadName(prefab, "Solar power plant");
                         models.Add(prefab, model = new MoneyModel { Id = prefab.Index, Name = name });
                     }
-                    var (plantBase, plantCharged, wages) = upkeep.Read(plant, prefab);
+                    var (plantBase, plantCharged, wages) = upkeep.Read(plant, prefab, service);
                     model.Count++;
                     model.Upkeep += plantCharged + wages;
                     model.Output += output;
+                    outputNow += output;
                     baseCost += plantBase + wages;
                     charged += plantCharged + wages;
                 }
@@ -71,7 +81,6 @@ namespace DynamicWindSolar.Systems
             var rows = new List<MoneyModel>(models.Values);
             rows.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
             // The forecast stores current output in the game electricity units used by the trade prices.
-            double outputNow = m_UnknownNowWind || m_UnknownNowSolar ? double.NaN : m_NowWind + m_NowSolar;
             json.WritePropertyName("money");
             json.WriteStartObject();
             json.WritePropertyName("baseUpkeep");
@@ -115,21 +124,35 @@ namespace DynamicWindSolar.Systems
                 return 0;
             }
 
-            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
-            if (plant == m_UpkeepSelection && now < m_NextUpkeepRefresh)
-                return m_UpkeepSaving;
-
-            m_UpkeepSelection = plant;
-            m_NextUpkeepRefresh = now + OpenRefreshSeconds;
-            m_UpkeepSaving = 0;
             try
             {
-                var (baseCost, charged, _) = ReadUpkeep().Read(plant, EntityManager.GetComponentData<PrefabRef>(plant).m_Prefab);
-                m_UpkeepSaving = baseCost - charged;
+                EntityManager.CompleteDependencyBeforeRO<PrefabRef>();
+                EntityManager.CompleteDependencyBeforeRO<ServiceObjectData>();
+                if (!RenewableUpkeep.TryGetPlantService(EntityManager, plant, out var prefab, out var service))
+                {
+                    m_NextUpkeepRefresh = 0;
+                    return 0;
+                }
+
+                double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
+                var selection = (plant, prefab, service);
+                if (selection == m_UpkeepSelection && now < m_NextUpkeepRefresh)
+                    return m_UpkeepSaving;
+
+                m_UpkeepSelection = selection;
+                m_NextUpkeepRefresh = now + OpenRefreshSeconds;
+                m_UpkeepSaving = 0;
+                if (TryReadUpkeep(out var upkeep))
+                {
+                    var (baseCost, charged, _) = upkeep.Read(plant, prefab, service);
+                    m_UpkeepSaving = baseCost - charged;
+                }
             }
             catch (Exception)
             {
                 // The selected-info panel keeps its original values if the estimate is unavailable.
+                m_NextUpkeepRefresh = 0;
+                return 0;
             }
             return m_UpkeepSaving;
         }
@@ -138,8 +161,10 @@ namespace DynamicWindSolar.Systems
         private (double Base, double Charged, int GameUpkeep) ReadBudgetCheck()
         {
             m_ElectricityParameters.CompleteDependency();
-            Entity service = m_ElectricityParameters.GetSingleton<ElectricityParameterData>().m_ElectricityServicePrefab;
-            var upkeep = ReadUpkeep();
+            if (!m_ElectricityParameters.TryGetSingleton<ElectricityParameterData>(out var electricity) ||
+                !EntityManager.Exists(electricity.m_ElectricityServicePrefab) || !TryReadUpkeep(out var upkeep))
+                throw new InvalidOperationException("Electricity service or economy parameters are unavailable.");
+
             m_Producers.CompleteDependency();
             EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
             EntityManager.CompleteDependencyBeforeRO<SolarPoweredData>();
@@ -147,17 +172,19 @@ namespace DynamicWindSolar.Systems
             using var producers = m_Producers.ToEntityArray(Allocator.Temp);
             foreach (var plant in producers)
             {
-                Entity prefab = EntityManager.GetComponentData<PrefabRef>(plant).m_Prefab;
+                if (!RenewableUpkeep.TryGetPlantService(EntityManager, plant, out var prefab, out var service))
+                    continue;
+
                 UpgradeUtils.TryGetCombinedComponent(EntityManager, plant, prefab, out WindPoweredData wind);
                 UpgradeUtils.TryGetCombinedComponent(EntityManager, plant, prefab, out SolarPoweredData solar);
                 if (wind.m_Production <= 0 && solar.m_Production <= 0)
                     continue;
 
-                var (plantBase, plantCharged, wages) = upkeep.Read(plant, prefab);
+                var (plantBase, plantCharged, wages) = upkeep.Read(plant, prefab, service);
                 baseCost += plantBase + wages;
                 charged += plantCharged + wages;
             }
-            m_Budget.GetEstimatedServiceBudget(service, out int gameUpkeep);
+            m_Budget.GetEstimatedServiceBudget(electricity.m_ElectricityServicePrefab, out int gameUpkeep);
             return (baseCost, charged, gameUpkeep);
         }
 #endif

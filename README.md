@@ -6,6 +6,14 @@ A Cities: Skylines II mod by **Goaulds**. Wind changes, turbines respond, and cl
 
 **Found a bug?** Write to [Goaulds.Mod@gmail.com](mailto:Goaulds.Mod@gmail.com) or use the [GitHub form](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml)
 
+## IMPORTANT for existing cities
+
+**Your wind farm may produce less power after the 1.2 update.** Turbines standing behind each other now get less wind. Dense wind farms are affected most.
+
+- **Before you continue playing**: check your power supply. The game shows a message once with the effect on your city.
+- **To keep your old output**: choose "Turn it off" in that message, or turn off Wind shadow in Options.
+- **If you remove the mod**: your turbines stay. Wind, power output and upkeep return to the base game, so upkeep can go up.
+
 ## Install
 
 - **Recommended: [Paradox Mods](https://mods.paradoxplaza.com/mods/175086/Windows)**. It installs from inside the game and updates by itself.
@@ -17,6 +25,9 @@ Use only one of the two. A manual install does not update by itself. Support is 
 ## What it does
 
 - **Dynamic and seasonal wind** based on the map's prevailing wind and monthly climate averages
+- **Wind shadow**: turbines take wind from those behind them, by wind direction and real rotor height
+- **Placement help**: wind shadow and expected output for the next 24 hours while you place a turbine
+- **Local gusts, small differences and noise** that follow the wind
 - **Turbine height**: taller models reach full power at lower map wind speeds
 - **Storm protection**: each turbine throttles, stops and restarts by its own local wind
 - **Clouds and daylight** change solar output
@@ -25,7 +36,20 @@ Use only one of the two. A manual install does not update by itself. Support is 
 
 Natural disasters stay as in the base game. Turbines do not react to tornadoes.
 
-![Forecast of a storm shutdown](Properties/Screenshots/03-forecast.jpg)
+![Forecast of a storm shutdown](Properties/Screenshots/05-forecast.jpg)
+
+![Wind shadow: the same turbines without and with the mod](Properties/Screenshots/02-wind-shadow.jpg)
+
+## Tips for placing turbines
+- **Compare the 24 h average**, not only the maximum. A spot without wind shadow is not always the best one.
+- **Place rows across the usual wind** and leave space. In our test the front turbine made 3.7 MW, and the last one behind it only 2.1 MW.
+- **Do not put everything on the hilltop.** In our storm test the hilltop turbine stopped, while the ones on the slope and in the valley ran at full power.
+- **Bigger is not always better.** In very strong wind a small turbine can make more power than a big one, because it stands lower.
+- **Mix sizes.** Small turbines barely affect tall ones, so they can fill the gaps.
+- **Strong wind hides wind shadow.** It matters most in light and medium wind.
+- **Add solar panels to turbines.** They keep working in calm weather and in storms.
+
+![The same turbine on a hilltop, on a slope and on flat land](Properties/Screenshots/03-places.jpg)
 
 ## Running costs
 
@@ -42,6 +66,8 @@ Select any wind turbine to see its status, the wind at its height, its output, i
 A full illustrated guide is in [`docs/index.html`](docs/index.html). Download the repository to open it in a browser.
 
 ## Tested: saves, removal and performance
+
+The numbers below were measured with version 1.0.
 
 Tested in a city with about 130,000 residents, 40 wind turbines and a solar plant.
 
@@ -65,11 +91,6 @@ Tested in a city with about 130,000 residents, 40 wind turbines and a solar plan
 | Forecast refresh | about 2 to 3 ms on average, one peak of 15 ms |
 
 These numbers come from one PC and one city. As with any mod, keep a backup of cities you care about.
-
-## Known issue in 1.1.0
-**Batteries and solar panels on wind turbines stop together with the turbine in a storm.** They should keep working. This will be fixed in version 1.2. In calm weather they work normally.
-
-Until then, you can turn storm protection off in Options.
 
 ## Found a bug? Send it here
 

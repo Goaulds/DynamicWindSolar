@@ -5,6 +5,27 @@ namespace DynamicWindSolar
 {
     internal sealed class Localization : IDictionarySource
     {
+        internal const string ShadowNow = "DynamicWindSolar.TOOLTIP[WindShadowNow]";
+        internal const string ShadowNowGain = "DynamicWindSolar.TOOLTIP[WindShadowNowGain]";
+        internal const string ShadowNowNone = "DynamicWindSolar.TOOLTIP[WindShadowNowNone]";
+        internal const string ShadowUsual = "DynamicWindSolar.TOOLTIP[WindShadowUsual]";
+        internal const string ShadowUsualGain = "DynamicWindSolar.TOOLTIP[WindShadowUsualGain]";
+        internal const string ShadowUsualNone = "DynamicWindSolar.TOOLTIP[WindShadowUsualNone]";
+        internal const string ShadowOther = "DynamicWindSolar.TOOLTIP[WindShadowOther]";
+        internal const string OutlookAverage = "DynamicWindSolar.TOOLTIP[OutlookAverage]";
+        internal const string OutlookAverageShadowGain = "DynamicWindSolar.TOOLTIP[OutlookAverageShadowGain]";
+        internal const string OutlookAverageShadow = "DynamicWindSolar.TOOLTIP[OutlookAverageShadow]";
+        internal const string OutlookMax = "DynamicWindSolar.TOOLTIP[OutlookMax]";
+        internal const string OutlookMaxStorm = "DynamicWindSolar.TOOLTIP[OutlookMaxStorm]";
+
+        internal const string CompareAverageTip = "Use the daily average to pick a spot. Even a spot with wind shadow can do well.";
+        internal const string SpaceRowsTip = "Leave space between turbines and place rows across the usual wind direction.";
+        internal const string MixSitesTip = "Build on slopes and in valleys too. Hilltop turbines may stop in storms.";
+        internal const string TrySmallerTurbinesTip = "In very strong wind, a shorter turbine can make more power than a taller one.";
+        internal const string MixSizesTip = "Small turbines can fill gaps and have little effect on tall ones.";
+        internal const string CheckWindShadowTip = "Wind shadow matters most when winds are light or moderate.";
+        internal const string AddSolarTip = "Solar panels can still make power in calm weather and storms when there is sunlight.";
+
         private readonly Settings m_Settings;
 
         internal Localization(Settings settings)
@@ -23,13 +44,14 @@ namespace DynamicWindSolar
             yield return Group(Settings.Costs, "Costs");
             yield return Group(Settings.Fronts, "Weather fronts");
             yield return Group(Settings.Forecast, "Forecast");
+            yield return Group(Settings.Tips, "Tips");
             yield return Group(Settings.General, "General");
             yield return Group(Settings.Support, "Support");
 
             foreach (var (option, label, description) in new[]
             {
                 (nameof(Settings.DynamicWind), "Dynamic wind",
-                    "On by default. Wind speed and direction vary over time."),
+                    "Varies wind speed and direction over time and softens wind on exposed hilltops."),
                 (nameof(Settings.WindStrength), "Prevailing wind strength",
                     "100% keeps the base strength before seasonal and weather adjustments. Applies even when dynamic wind is off."),
                 (nameof(Settings.PrevailingDirectionOffset), "Prevailing wind direction offset",
@@ -45,38 +67,60 @@ namespace DynamicWindSolar
                     "On by default. Taller turbine models experience stronger wind and reach full power at lower map wind speeds. " +
                     "Height is estimated from the model's dimensions."),
                 (nameof(Settings.StormControl), "Storm protection",
-                    "On by default. Turbines slow down and shut off in high winds, then restart as winds ease. " +
+                    "On by default. High winds reduce wind power and can stop the rotor. Solar and battery upgrades keep working. " +
                     "After loading a save, previously stopped turbines can resume between 85% and 100% of the cut-out speed."),
                 (nameof(Settings.CutOutWind), "Cut-out wind speed",
-                    "Default is 200% of the base turbine model's rated wind speed. Output starts falling at 90% of the cut-out speed and reaches zero at cut-out. " +
+                    "Default is 200% of the base turbine model's rated wind speed. Wind output starts falling at 90% of the cut-out speed and reaches zero at cut-out. " +
                     "Turbines restart once wind drops below 85% of it."),
                 (nameof(Settings.RealisticRotorSpeed), "Realistic rotor speed",
                     "On by default. Rotor animation is capped based on the average wind at turbines of the same model."),
+                (nameof(Settings.WindDependentNoise), "Wind-dependent noise",
+                    "On by default. Turbines are quieter in light wind and silent when stopped."),
+                (nameof(Settings.SmallTurbineDifferences), "Small turbine differences",
+                    "On by default. Each turbine gets a fixed output adjustment of up to 2% based on its location. Output stays within rated capacity. " +
+                    "A turbine may stay up to 2% below rated output, even in strong wind."),
+                (nameof(Settings.LocalGusts), "Local gusts",
+                    "On by default. Passing gusts vary wind speed slightly across a farm. Storm protection and predictions use wind without these gusts."),
+                (nameof(Settings.WindShadow), "Wind shadow",
+                    "On by default. Turbines slow the wind for turbines behind them. Solar upgrades continue generating from sunlight and cloud cover."),
+                (nameof(Settings.WindShadowStrength), "Wind shadow strength",
+                    "Default is 50%. Higher values increase how much turbines slow the wind behind them."),
+                (nameof(Settings.ShowWindShadowWhenPlacing), "Show wind details when placing",
+                    "On by default. When placing or moving a turbine, preview its average and peak wind and output for the next 24 hours. " +
+                    "With wind shadow on, see its effect on this turbine and on nearby turbines."),
                 (nameof(Settings.PassingClouds), "Passing clouds",
                     "On by default. Passing clouds vary solar output under partly cloudy skies. The effect fades under clear or fully overcast skies."),
                 (nameof(Settings.SeasonalSunshine), "Seasonal sunshine",
-                    "Cloud cover for solar plants follows real monthly averages for the map's location when usable coordinates are available."),
+                    "Adjusts cloud cover for solar plants based on how cloudy the month usually is at the map's location. Requires usable map coordinates."),
                 (nameof(Settings.EnhancedSolarLoss), "Stronger cloud effect",
                     "On by default. Increases solar losses from cloud cover, including seasonal sunshine, passing clouds and weather fronts."),
                 (nameof(Settings.OvercastSolarLoss), "Solar loss under overcast skies",
                     "Sets the solar output loss at full cloud cover. Default is 75%. The base game uses 10%."),
                 (nameof(Settings.RunningCosts), "Running costs",
-                    "Balanced is the default. It scales wind and solar upkeep from 30% at zero output to 100% at rated output, so calm weather costs less. Base game keeps the original fixed upkeep. Custom uses a fixed percentage."),
+                    "Balanced is the default. It targets 30% of normal upkeep at zero output and 100% at rated output for wind and solar. " +
+                    "Base game keeps the original upkeep. Custom targets a fixed percentage. Fixed upgrade costs can limit the savings."),
                 (nameof(Settings.CustomRunningCost), "Custom running cost",
-                    "Sets wind and solar upkeep in Custom mode. Default is 60%."),
+                    "Sets the target share of normal wind and solar upkeep in Custom mode. Default is 60%."),
                 (nameof(Settings.WeatherFronts), "Weather fronts",
                     "On by default. Passing fronts temporarily strengthen and turn the wind and increase cloud cover. " +
                     "The game handles natural disasters independently of the mod's clouds."),
                 (nameof(Settings.ShowNotifications), "Weather notifications",
                     "On by default. Show alerts when a front arrives or turbines shut down in a storm."),
                 (nameof(Settings.ForecastNotifications), "Forecast notifications",
-                    "On by default. Warn about six in-game hours before a weather front or predicted storm shutdown."),
+                    "On by default. Warns up to six in-game hours before a predicted weather front or storm shutdown."),
                 (nameof(Settings.ForecastUncertainty), "Forecast uncertainty",
                     "Applies only to predictions. Actual weather runs independently. Default is 50%."),
+                (nameof(Settings.CompareAverageTip), "Compare averages: " + CompareAverageTip, CompareAverageTip),
+                (nameof(Settings.SpaceRowsTip), "Space the rows: " + SpaceRowsTip, SpaceRowsTip),
+                (nameof(Settings.MixSitesTip), "Mix sites: " + MixSitesTip, MixSitesTip),
+                (nameof(Settings.TrySmallerTurbinesTip), "Try smaller turbines: " + TrySmallerTurbinesTip, TrySmallerTurbinesTip),
+                (nameof(Settings.MixSizesTip), "Mix sizes: " + MixSizesTip, MixSizesTip),
+                (nameof(Settings.CheckWindShadowTip), "Check wind shadow: " + CheckWindShadowTip, CheckWindShadowTip),
+                (nameof(Settings.AddSolarTip), "Add solar panels: " + AddSolarTip, AddSolarTip),
                 (nameof(Settings.DetailedLogging), "Detailed logging",
                     "Off by default. Adds periodic wind and power readings to the log."),
                 (nameof(Settings.ResetToDefaults), "Reset to defaults",
-                    "Restore all Dynamic Wind & Solar settings to their defaults."),
+                    "Restore the options on this page to their defaults."),
                 (nameof(Settings.CreateBugReport), "Create bug report",
                     "Creates a text file with your settings, enabled mods, turbine state and recent errors, and opens its folder. " +
                     "Custom asset and mod names may appear and may contain identifying information. Nothing is uploaded. " +
@@ -96,8 +140,30 @@ namespace DynamicWindSolar
             yield return CostMode(RunningCostMode.BaseGame, "Base game");
             yield return CostMode(RunningCostMode.Balanced, "Balanced");
             yield return CostMode(RunningCostMode.Custom, "Custom");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.TURBINE[NoiseNow]", "Noise now");
+            yield return new KeyValuePair<string, string>(ShadowNow, "Wind shadow now: {SHADOW}% ({OUTPUT} MW)");
+            yield return new KeyValuePair<string, string>(ShadowNowGain, "Wind shadow now: {GAIN} MW");
+            yield return new KeyValuePair<string, string>(ShadowNowNone, "Wind shadow now: none");
+            yield return new KeyValuePair<string, string>(ShadowUsual, "Shadow in usual wind: {SHADOW}%");
+            yield return new KeyValuePair<string, string>(ShadowUsualGain, "Shadow in usual wind: {GAIN} MW");
+            yield return new KeyValuePair<string, string>(ShadowUsualNone, "Shadow in usual wind: none");
+            yield return new KeyValuePair<string, string>(ShadowOther, "Other turbines: {VALUE} MW");
+            yield return new KeyValuePair<string, string>(OutlookAverage, "24 h average: {OUTPUT} MW, {WIND} km/h");
+            yield return new KeyValuePair<string, string>(OutlookAverageShadowGain, "24 h average: {OUTPUT} MW, {WIND} km/h, shadow {GAIN} MW");
+            yield return new KeyValuePair<string, string>(OutlookAverageShadow, "24 h average: {OUTPUT} MW, {WIND} km/h, shadow {SHADOW}%");
+            yield return new KeyValuePair<string, string>(OutlookMax, "24 h max: {OUTPUT} MW, {WIND} km/h");
+            yield return new KeyValuePair<string, string>(OutlookMaxStorm, "24 h max: {OUTPUT} MW, {WIND} km/h, storm stop");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Title]", "IMPORTANT: less wind power");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Intro]", $"Version 1.2 adds wind shadow. Turbines standing behind each other now get less wind.");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Impact]", "In this city right now: {LOSS}");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Calm]", "The loss depends on wind speed and direction.");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[WindSpeed]", "The loss is highest in light wind and close to zero in strong wind.");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Advice]", "Check your power supply, or spread your turbines out.");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Keep]", "Keep wind shadow");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Disable]", "Turn it off");
+            yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Options]", "You can change this at any time in Options.");
             yield return new KeyValuePair<string, string>(m_Settings.GetOptionWarningLocaleID(nameof(Settings.ResetToDefaults)),
-                "Reset all Dynamic Wind & Solar settings to their defaults?");
+                "Restore the options on this page to their defaults?");
         }
 
         private KeyValuePair<string, string> Group(string group, string label) =>

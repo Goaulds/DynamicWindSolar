@@ -22,17 +22,20 @@ namespace DynamicWindSolar.Systems
         private const int UnsafeUpkeep = -2;
 
         private PowerPlantAISystem m_PowerPlants;
+        private SaveGameSystem m_SaveGame;
         private SimulationSystem m_Simulation;
         private TurbineSystem m_Turbines;
+        private WindSystemExtension m_Weather;
         private EntityQuery m_Plants;
         private EntityQuery m_RenewablePrefabs;
         private EntityQuery m_UpgradeOwners;
         private bool m_Loaded;
         private bool m_Failed;
+        private bool m_RefreshPending;
         private uint? m_LastDiscovery;
 
-        private readonly Dictionary<Entity, (Entity Prefab, double Rated)> m_PlantCosts =
-            new Dictionary<Entity, (Entity Prefab, double Rated)>();
+        private readonly Dictionary<Entity, (Entity Prefab, double Rated, int Wind, int Solar)> m_PlantCosts =
+            new Dictionary<Entity, (Entity Prefab, double Rated, int Wind, int Solar)>();
         private readonly Dictionary<Entity, (Entity Prefab, Entity Parent)> m_UpgradeCosts =
             new Dictionary<Entity, (Entity Prefab, Entity Parent)>();
         private readonly Dictionary<Entity, int> m_Money = new Dictionary<Entity, int>();
@@ -58,8 +61,10 @@ namespace DynamicWindSolar.Systems
         {
             base.OnCreate();
             m_PowerPlants = World.GetOrCreateSystemManaged<PowerPlantAISystem>();
+            m_SaveGame = World.GetOrCreateSystemManaged<SaveGameSystem>();
             m_Simulation = World.GetOrCreateSystemManaged<SimulationSystem>();
             m_Turbines = World.GetOrCreateSystemManaged<TurbineSystem>();
+            m_Weather = World.GetOrCreateSystemManaged<WindSystemExtension>();
             m_Plants = GetEntityQuery(ComponentType.ReadOnly<Building>(), ComponentType.ReadOnly<ElectricityProducer>(),
                 ComponentType.ReadOnly<PrefabRef>(), ComponentType.Exclude<Game.Buildings.ServiceUpgrade>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
@@ -92,6 +97,7 @@ namespace DynamicWindSolar.Systems
             base.OnGameLoadingComplete(purpose, mode);
             m_Loaded = mode.IsGame();
             m_Failed = m_OwnedFlags.Count != 0 || m_Usage.Count != 0;
+            m_RefreshPending = m_Loaded && IsActive(Mod.Options);
         }
 
         protected override void OnDestroy()
@@ -113,12 +119,29 @@ namespace DynamicWindSolar.Systems
 
         internal bool OwnsUpkeepFlag(Entity prefab) => m_OwnedFlags.ContainsKey(prefab);
 
-        public void PreSerialize(Context context) => ReleaseCosts();
+        // The save system stays enabled through the serialization write job.
+        internal bool SaveInProgress => m_SaveGame.Enabled;
+
+        public void PreSerialize(Context context)
+        {
+            ReleaseCosts(forSave: true);
+            m_RefreshPending = m_Loaded && IsActive(Mod.Options);
+        }
+
+        internal bool RefreshAfterLoadOrSave()
+        {
+            if (!m_RefreshPending || SaveInProgress)
+                return false;
+
+            // Write the same upkeep inputs as the simulation update. The game's own systems charge them.
+            UpdateCosts();
+            return true;
+        }
 
         // Before the game rewrites usage, detect edits made since our last write.
         internal void CheckUsageOwnership()
         {
-            if (!m_Loaded || m_Failed || m_Usage.Count == 0)
+            if (!m_Loaded || m_Failed || m_Usage.Count == 0 || SaveInProgress)
                 return;
             try
             {
@@ -137,13 +160,19 @@ namespace DynamicWindSolar.Systems
             }
             catch (Exception e)
             {
-                DisableCosts(e);
-                ReleaseCosts();
+                ReleaseCosts(failure: e);
             }
         }
 
         protected override void OnUpdate()
         {
+            if (!SaveInProgress && m_Turbines.WindReady)
+                UpdateCosts();
+        }
+
+        private void UpdateCosts()
+        {
+            m_RefreshPending = false;
             var settings = Mod.Options;
             if (!m_Loaded || m_Failed || !IsActive(settings))
             {
@@ -157,8 +186,8 @@ namespace DynamicWindSolar.Systems
                 uint frame = m_Simulation.frameIndex;
                 if (!m_LastDiscovery.HasValue || unchecked(frame - m_LastDiscovery.Value) >= TurbineSystem.UpdateInterval)
                 {
-                    DiscoverCosts();
                     m_LastDiscovery = frame;
+                    DiscoverCosts();
                 }
                 if (!m_Failed)
                     WriteUsage(settings);
@@ -167,8 +196,7 @@ namespace DynamicWindSolar.Systems
             }
             catch (Exception e)
             {
-                DisableCosts(e);
-                ReleaseCosts();
+                ReleaseCosts(failure: e);
             }
         }
 
@@ -238,10 +266,12 @@ namespace DynamicWindSolar.Systems
                 if (m_Blocked.Contains(entry.Key))
                     continue;
 
-                var buffer = EntityManager.GetBuffer<ServiceUpkeepData>(entry.Key);
-                var upkeep = buffer[entry.Value];
+                if (!TryGetMoney(entry.Key, entry.Value, out var upkeep))
+                    continue;
+
                 if (!upkeep.m_ScaleWithUsage)
                 {
+                    var buffer = EntityManager.GetBuffer<ServiceUpkeepData>(entry.Key);
                     m_OwnedFlags.Add(entry.Key, upkeep.m_Upkeep.m_Amount);
                     upkeep.m_ScaleWithUsage = true;
                     buffer[entry.Value] = upkeep;
@@ -267,7 +297,7 @@ namespace DynamicWindSolar.Systems
                 return;
             }
 
-            m_PlantCosts.Add(plant, (prefab, rated));
+            m_PlantCosts.Add(plant, (prefab, rated, math.max(0, wind.m_Production), math.max(0, solar.m_Production)));
             m_PlantPrefabs.Add(prefab);
             if (!EntityManager.HasBuffer<InstalledUpgrade>(plant))
                 return;
@@ -428,12 +458,17 @@ namespace DynamicWindSolar.Systems
             EntityManager.CompleteDependencyBeforeRO<Building>();
             EntityManager.CompleteDependencyBeforeRO<PrefabRef>();
             EntityManager.CompleteDependencyBeforeRO<ElectricityProducer>();
+            EntityManager.CompleteDependencyBeforeRO<InstalledUpgrade>();
+            EntityManager.CompleteDependencyBeforeRO<ServiceUpkeepData>();
+            if (settings.RunningCosts == RunningCostMode.Balanced)
+                EntityManager.CompleteDependencyBeforeRO<Efficiency>();
             RestoreUsage(keepPlan: true);
             m_Share.Clear();
             m_Target.Clear();
             if (m_Failed)
                 return;
 
+            float? clearSun = null, solarFraction = null;
             foreach (var entry in m_PlantCosts)
             {
                 Entity plant = entry.Key;
@@ -444,10 +479,14 @@ namespace DynamicWindSolar.Systems
                 float factor = math.clamp(settings.CustomRunningCost, 25, 100) / 100f;
                 if (settings.RunningCosts == RunningCostMode.Balanced)
                 {
-                    bool stopped = m_Turbines.GetStormState(plant).Stopped ||
-                        BuildingUtils.CheckOption(EntityManager.GetComponentData<Building>(plant), BuildingOption.Inactive);
-                    // Capacity is the game's weather-limited output, including any installed generation.
-                    int output = stopped ? 0 : EntityManager.GetComponentData<ElectricityProducer>(plant).m_Capacity;
+                    var storm = m_Turbines.GetStormState(plant);
+                    bool inactive = BuildingUtils.CheckOption(EntityManager.GetComponentData<Building>(plant), BuildingOption.Inactive);
+                    bool mixed = entry.Value.Wind > 0 && entry.Value.Solar > 0;
+                    float sun = mixed ? solarFraction ??= m_Weather.CurrentSolarFraction() : 0f;
+                    float clear = mixed ? clearSun ??= m_Weather.CurrentClearSun() : 0f;
+                    float efficiency = ForecastSystem.ReadEfficiency(EntityManager, plant, inactive, m_Turbines);
+                    double output = m_Turbines.ReadCurrentOutput(plant, EntityManager.GetComponentData<ElectricityProducer>(plant),
+                        entry.Value.Wind, entry.Value.Solar, float.NaN, efficiency, storm, clear, sun).Chargeable;
                     factor = 0.30f + 0.70f * (float)math.clamp(output / entry.Value.Rated, 0, 1);
                 }
                 m_Target[plant] = factor;
@@ -492,8 +531,25 @@ namespace DynamicWindSolar.Systems
             return ownFactor;
         }
 
-        private double MoneyAmount(Entity prefab) => m_Money.TryGetValue(prefab, out int index)
-            ? math.max(0, EntityManager.GetBuffer<ServiceUpkeepData>(prefab, true)[index].m_Upkeep.m_Amount) : 0;
+        private double MoneyAmount(Entity prefab) => m_Money.TryGetValue(prefab, out int index) &&
+            TryGetMoney(prefab, index, out var upkeep) ? math.max(0, upkeep.m_Upkeep.m_Amount) : 0;
+
+        private bool TryGetMoney(Entity prefab, int index, out ServiceUpkeepData upkeep)
+        {
+            upkeep = default;
+            if (EntityManager.HasBuffer<ServiceUpkeepData>(prefab))
+            {
+                var buffer = EntityManager.GetBuffer<ServiceUpkeepData>(prefab, true);
+                if ((uint)index < (uint)buffer.Length)
+                {
+                    upkeep = buffer[index];
+                    if (upkeep.m_Upkeep.m_Resource == Resource.Money)
+                        return true;
+                }
+            }
+            m_LastDiscovery = null;
+            return false;
+        }
 
         private bool IsCurrent(Entity entity, Entity prefab) => EntityManager.HasComponent<PrefabRef>(entity) &&
             EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab == prefab &&
@@ -515,14 +571,23 @@ namespace DynamicWindSolar.Systems
             m_Usage[entity] = (original, factor);
         }
 
-        private void ReleaseCosts()
+        private void ReleaseCosts(bool forSave = false, Exception failure = null)
         {
             m_LastDiscovery = null;
-            m_Share.Clear();
+            if (!forSave)
+            {
+                m_RefreshPending = false;
+                m_Share.Clear();
+            }
             m_Target.Clear();
             ClearPlan();
-            RestoreFlags(keepPlan: false);
-            RestoreUsage(keepPlan: false);
+
+            var cleanup = new Cleanup();
+            if (failure != null)
+                cleanup.Record("running costs", failure, DisableCosts);
+            cleanup.Run("upkeep flags", () => RestoreFlags(keepPlan: false, cleanup: cleanup));
+            cleanup.Run("service usage", () => RestoreUsage(keepPlan: false, cleanup: cleanup));
+            cleanup.Report(forSave ? "Running cost save cleanup" : "Running cost cleanup");
         }
 
         private void ClearPlan()
@@ -537,7 +602,7 @@ namespace DynamicWindSolar.Systems
             m_BlockedQueue.Clear();
         }
 
-        private void RestoreFlags(bool keepPlan)
+        private void RestoreFlags(bool keepPlan, Cleanup cleanup = null)
         {
             foreach (var entry in m_OwnedFlags)
             {
@@ -572,7 +637,10 @@ namespace DynamicWindSolar.Systems
                 }
                 catch (Exception e)
                 {
-                    DisableCosts(e);
+                    if (cleanup != null)
+                        cleanup.Record("upkeep flag restoration", e, DisableCosts);
+                    else
+                        DisableCosts(e);
                 }
             }
             foreach (var prefab in m_Released)
@@ -596,7 +664,7 @@ namespace DynamicWindSolar.Systems
             return money == UnsafeUpkeep && matchingAmount >= 0 ? matchingAmount : money;
         }
 
-        private void RestoreUsage(bool keepPlan)
+        private void RestoreUsage(bool keepPlan, Cleanup cleanup = null)
         {
             foreach (var entry in m_Usage)
             {
@@ -618,7 +686,10 @@ namespace DynamicWindSolar.Systems
                 }
                 catch (Exception e)
                 {
-                    DisableCosts(e);
+                    if (cleanup != null)
+                        cleanup.Record("service usage restoration", e, DisableCosts);
+                    else
+                        DisableCosts(e);
                 }
             }
             foreach (var entity in m_Released)

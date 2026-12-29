@@ -1,6 +1,7 @@
 import { getModule, ModRegistrar } from "cs2/modding";
 import type { ComponentType } from "react";
 import { ForecastControl } from "./forecast";
+import { WindShadowNotice } from "./wind-shadow-notice";
 import { TurbineInfo } from "./turbine-info";
 import { withRunningCost } from "./upkeep";
 
@@ -11,6 +12,7 @@ const upkeepSection = "Game.UI.InGame.UpkeepSection";
 
 const register: ModRegistrar = (moduleRegistry) => {
     moduleRegistry.append("GameTopLeft", ForecastControl);
+    moduleRegistry.append("Game", WindShadowNotice);
 
     try {
         if (!getModule(sectionPath, sectionsExport)) return;

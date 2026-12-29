@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0 (2026-12-29)
+
+- **IMPORTANT**: dense wind farms may produce less power. You can turn wind shadow off in Options.
+- New: wind shadow between turbines, with a strength setting
+- New: placement help with wind shadow and the expected output for the next 24 hours
+- New: local gusts, small differences between turbines and noise that follows the wind
+- New: a one-time message in existing cities that shows the effect of wind shadow
+- Changed: hilltops are now the best sites in normal weather. Before, ordinary wind often stopped the turbines there.
+- Changed: the forecast panel has a solid background, and "If exported" is now "Profit if all sold"
+- Fixed: solar panels and batteries on a turbine keep working when a storm stops it
+- Fixed: the Money overview now includes the service budget in wages
+- Fixed: upkeep is shown correctly after saving or loading while paused
+
 ## 1.1.0 (2026-12-29)
 
 **Money**

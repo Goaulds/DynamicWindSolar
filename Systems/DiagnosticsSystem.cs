@@ -62,7 +62,7 @@ namespace DynamicWindSolar.Systems
                 m_LastLog = null;
                 return;
             }
-            if (FeatureFailures.Disabled(Feature.Diagnostics))
+            if (FeatureFailures.Disabled(Feature.Diagnostics) || !m_Turbines.WindReady || m_Turbines.SaveInProgress)
                 return;
 
             uint frame = m_Simulation.frameIndex;
@@ -81,7 +81,13 @@ namespace DynamicWindSolar.Systems
             }
         }
 
-        internal void WriteReport(TextWriter report) => ReadProduction(m_Simulation.frameIndex, report);
+        internal void WriteReport(TextWriter report)
+        {
+            if (m_Turbines.WindReady && !m_Turbines.SaveInProgress)
+                ReadProduction(m_Simulation.frameIndex, report);
+            else
+                report.WriteLine("Turbine production is unavailable while wind data is being prepared or a save is in progress.");
+        }
 
         private void ReadProduction(uint frame, TextWriter report)
         {
@@ -89,6 +95,7 @@ namespace DynamicWindSolar.Systems
             long maxWind = 0, maxSolar = 0, measuredCapacity = 0;
             int windCount = 0, solarCount = 0;
             float sun = ForecastSystem.ReadCurrentSun(m_Planet);
+            float solarFraction = m_Weather.CurrentSolarFraction();
             var details = report == null ? new StringBuilder() : null;
             var turbines = report == null ? null : new[] { new List<string>(), new List<string>(), new List<string>() };
             var map = WindSystemExtension.ReadWindMap(m_Wind);
@@ -123,9 +130,11 @@ namespace DynamicWindSolar.Systems
                 float wind = windCapacity > 0 && EntityManager.HasComponent<Transform>(entity)
                     ? WindSystemExtension.MeasureWind(EntityManager.GetComponentData<Transform>(entity).m_Position, map)
                     : float.NaN;
-                float windFraction = TurbineSystem.WindFraction(wind, windData.m_MaximumWind);
-                var (estimatedWind, estimatedSolar) = ForecastSystem.CurrentOutput(producer, windCapacity, solarCapacity,
-                    windFraction, efficiency, storm.Factor, sun);
+                var local = m_Turbines.GetLocalWind(entity, wind);
+                wind = local.StormWind;
+                float windFraction = local.Fraction(windData.m_MaximumWind);
+                var (estimatedWind, estimatedSolar, _, _) = m_Turbines.ReadCurrentOutput(entity, producer,
+                    windCapacity, solarCapacity, windFraction, efficiency, storm, sun, solarFraction);
 
                 windOutput += estimatedWind;
                 solarOutput += estimatedSolar;
@@ -148,9 +157,10 @@ namespace DynamicWindSolar.Systems
                             turbines[priority].Add(string.Format(report.FormatProvider,
                                 "Turbine={0}:{1}, model={2}, rated wind={3:R}, measured wind={4:R}, cut-out={5:R}, " +
                                 "storm state={6}, factor={7:R}, restart frame={8}, inactive={9}, " +
-                                "estimated wind output={10:R}, estimated solar output={11:R}",
+                                "estimated wind output={10:R}, estimated solar output={11:R}, gust={12:R}, shadow loss={13:R}, difference={14:R}",
                                 entity.Index, entity.Version, model, windData.m_MaximumWind, wind, cutOut,
-                                state, storm.Factor, storm.RestartFrame, inactive, estimatedWind, estimatedSolar));
+                                state, storm.Factor, storm.RestartFrame, inactive, estimatedWind, estimatedSolar,
+                                local.Gust, local.ShadowLoss(windData.m_MaximumWind), local.Difference));
                         }
                         continue;
                     }

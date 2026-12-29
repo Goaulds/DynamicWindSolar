@@ -19,7 +19,7 @@ namespace DynamicWindSolar.Systems
         private readonly List<float> m_CurveSpeeds = new List<float>(CurveRows);
         private WindSystem m_Wind;
         private SimulationSystem m_Simulation;
-        private PlanetarySystem m_Planet;
+        private WindSystemExtension m_Weather;
         private TurbineSystem m_Turbines;
         private ForecastSystem m_Forecast;
         private double m_NextRefresh;
@@ -27,6 +27,10 @@ namespace DynamicWindSolar.Systems
         private string m_Reason;
         private float m_WindNow;
         private float m_WindFraction;
+        private float m_ShadowLoss;
+        private double m_ShadowGain;
+        private float m_NoiseFactor;
+        private TurbineWind m_LocalWind;
         private float m_FullPowerWind;
         private float m_CutOut;
         private float m_HubHeight;
@@ -35,6 +39,7 @@ namespace DynamicWindSolar.Systems
         private int m_RatedSolar;
         private double m_WindOutput;
         private double m_SolarOutput;
+        private double m_FloorLeak;
         private bool m_StormProtection;
         private int? m_RestartMinute;
         private Entity m_LastLogged;
@@ -50,7 +55,7 @@ namespace DynamicWindSolar.Systems
             base.OnCreate();
             m_Wind = World.GetOrCreateSystemManaged<WindSystem>();
             m_Simulation = World.GetOrCreateSystemManaged<SimulationSystem>();
-            m_Planet = World.GetOrCreateSystemManaged<PlanetarySystem>();
+            m_Weather = World.GetOrCreateSystemManaged<WindSystemExtension>();
             m_Turbines = World.GetOrCreateSystemManaged<TurbineSystem>();
             m_Forecast = World.GetOrCreateSystemManaged<ForecastSystem>();
             World.GetOrCreateSystemManaged<SelectedInfoUISystem>().AddMiddleSection(this);
@@ -116,14 +121,18 @@ namespace DynamicWindSolar.Systems
             m_HeightMultiplier = 1f;
             m_RatedWind = m_RatedSolar = 0;
             m_WindOutput = m_SolarOutput = double.NaN;
+            m_FloorLeak = 0;
             m_StormProtection = false;
+            m_ShadowLoss = m_NoiseFactor = float.NaN;
+            m_ShadowGain = double.NaN;
+            m_LocalWind = new TurbineWind(float.NaN, 0f, 0f, 1f);
             m_RestartMinute = null;
             m_CurveSpeeds.Clear();
         }
 
         protected override void OnProcess()
         {
-            if (FeatureFailures.Disabled(Feature.TurbinePanel))
+            if (FeatureFailures.Disabled(Feature.TurbinePanel) || m_Turbines.SaveInProgress || !m_Turbines.WindReady)
                 return;
             try
             {
@@ -171,7 +180,9 @@ namespace DynamicWindSolar.Systems
                 var position = EntityManager.GetComponentData<Transform>(entity).m_Position;
                 m_WindNow = WindSystemExtension.MeasureWind(position, WindSystemExtension.ReadWindMap(m_Wind));
             }
-            m_WindFraction = TurbineSystem.WindFraction(m_WindNow, m_FullPowerWind);
+            m_LocalWind = m_Turbines.GetLocalWind(entity, m_WindNow);
+            m_WindNow = m_LocalWind.StormWind;
+            m_WindFraction = TurbineSystem.WindFraction(m_WindNow * (1f + m_LocalWind.Gust), m_FullPowerWind);
 
             m_StormProtection = settings?.StormControl == true && !FeatureFailures.Disabled(Feature.Storm);
             var storm = m_StormProtection ? m_Turbines.GetStormState(entity) : TurbineSystem.StormState.Running;
@@ -184,14 +195,36 @@ namespace DynamicWindSolar.Systems
 
             bool inactive = BuildingUtils.CheckOption(EntityManager.GetComponentData<Building>(entity), BuildingOption.Inactive);
             float efficiency = ForecastSystem.ReadEfficiency(EntityManager, entity, inactive, m_Turbines);
-            if (inactive || storm.Stopped || efficiency == 0f)
+            m_NoiseFactor = float.NaN;
+            if (m_Turbines.NoiseEnabled(settings) && EntityManager.HasComponent<PollutionEmitModifier>(entity))
+            {
+                EntityManager.CompleteDependencyBeforeRO<PollutionEmitModifier>();
+                m_NoiseFactor = efficiency == 0f ? 0f : m_Turbines.ReadNoiseFactor(entity);
+            }
+            m_ShadowLoss = float.NaN;
+            m_ShadowGain = double.NaN;
+            if (settings?.WindShadow == true && m_Turbines.LocalWindEnabled(settings))
+            {
+                if (inactive || efficiency == 0f)
+                    m_ShadowLoss = 0f;
+                else
+                {
+                    float unshaded = m_LocalWind.UnshadedFraction(m_FullPowerWind) * m_Turbines.GetUnshadedStorm(entity).Factor;
+                    float shaded = m_LocalWind.Fraction(m_FullPowerWind) * storm.Factor;
+                    m_ShadowLoss = TurbineWind.ShadowImpact(unshaded, shaded);
+                    if (unshaded == 0f && shaded > 0f)
+                        m_ShadowGain = shaded * (double)m_RatedWind * efficiency / ForecastSystem.UnitsPerMegawatt;
+                }
+            }
+            if (inactive || efficiency == 0f)
                 m_WindOutput = m_SolarOutput = 0;
             else if (EntityManager.HasComponent<ElectricityProducer>(entity))
             {
                 var producer = EntityManager.GetComponentData<ElectricityProducer>(entity);
-                float sun = m_RatedSolar > 0 ? ForecastSystem.ReadCurrentSun(m_Planet) : 0f;
-                (m_WindOutput, m_SolarOutput) = ForecastSystem.CurrentOutput(producer, m_RatedWind, m_RatedSolar,
-                    m_WindFraction, efficiency, storm.Factor, sun);
+                float sun = m_RatedSolar > 0 ? m_Weather.CurrentSolarFraction() : 0f;
+                (m_WindOutput, m_SolarOutput, m_FloorLeak, _) = m_Turbines.ReadCurrentOutput(entity, producer,
+                    m_RatedWind, m_RatedSolar, m_LocalWind.Fraction(m_FullPowerWind), efficiency, storm,
+                    m_Weather.CurrentClearSun(), sun);
             }
 
             (m_Status, m_Reason) = GetStatus(inactive, storm, efficiency);
@@ -206,17 +239,17 @@ namespace DynamicWindSolar.Systems
             if (inactive)
                 return ("Switched off", "The building is inactive.");
             if (efficiency == 0f)
-                return ("Stopped", "Building conditions are preventing output.");
+                return ("Stopped", "The building cannot generate power.");
             if (storm.Stopped)
                 return ("Stopped by storm protection", "Waiting for wind to fall below restart speed.");
             if (storm.RestartFrame.HasValue)
-                return ("Restarting", "Output is ramping back up.");
+                return ("Restarting", "Wind output is ramping back up.");
             if (storm.Factor < 1f)
-                return ("Throttled by storm protection", "High wind is limiting output.");
+                return ("Throttled by storm protection", "High wind is limiting wind output.");
             if (efficiency < 1f)
-                return ("Reduced efficiency", "Building conditions are limiting output.");
+                return ("Reduced efficiency", "Building efficiency is limiting output.");
             if (!math.isfinite(m_WindFraction) || !math.isfinite(efficiency))
-                return ("Unknown", "Current operating conditions are unavailable.");
+                return ("Unknown", "Current readings are unavailable.");
             if (m_WindFraction < 1f)
                 return ("Light wind", "Wind is below full-power speed.");
             return ("Running", null);
@@ -275,8 +308,14 @@ namespace DynamicWindSolar.Systems
             writer.Write(m_Reason ?? string.Empty);
             writer.PropertyName("windUnknown");
             writer.Write(!math.isfinite(m_WindNow));
-            WriteSpeed(writer, "wind", m_WindNow);
-            WriteKnown(writer, "windEfficiency", m_WindFraction * 100f);
+            WriteSpeed(writer, "wind", m_WindNow * (1f + m_LocalWind.Gust));
+            double efficiency = m_Turbines.LocalWindEnabled(Mod.Options)
+                ? (m_RatedWind > 0 ? 100 * m_WindOutput / m_RatedWind : double.NaN)
+                : m_WindFraction * 100f;
+            WriteKnown(writer, "windEfficiency", efficiency);
+            WriteKnown(writer, "windShadow", m_ShadowLoss * 100f);
+            WriteKnown(writer, "windShadowGain", m_ShadowGain);
+            WriteKnown(writer, "noiseNow", m_Turbines.NoiseEnabled(Mod.Options) ? m_NoiseFactor * 100f : float.NaN);
             WriteKnown(writer, "output", m_WindOutput / ForecastSystem.UnitsPerMegawatt);
             WriteKnown(writer, "rated", m_RatedWind / ForecastSystem.UnitsPerMegawatt);
             WriteSpeed(writer, "fullPower", m_FullPowerWind);
@@ -289,6 +328,7 @@ namespace DynamicWindSolar.Systems
             WriteKnown(writer, "restartMinute", m_RestartMinute ?? double.NaN);
             WriteKnown(writer, "solarOutput", m_RatedSolar > 0 ? m_SolarOutput / ForecastSystem.UnitsPerMegawatt : double.NaN);
             WriteKnown(writer, "solarRated", m_RatedSolar > 0 ? m_RatedSolar / ForecastSystem.UnitsPerMegawatt : double.NaN);
+            WriteKnown(writer, "floorLeak", m_FloorLeak > 0 ? m_FloorLeak / ForecastSystem.UnitsPerMegawatt : double.NaN);
 
             WriteKnown(writer, "runningCost", RunningCostSystem.IsActive(Mod.Options)
                 ? 100f * (Mod.GetSystem<RunningCostSystem>()?.AppliedFactor(selectedEntity) ?? 1f) : float.NaN);
@@ -297,7 +337,7 @@ namespace DynamicWindSolar.Systems
             writer.ArrayBegin((uint)m_CurveSpeeds.Count);
             foreach (float speed in m_CurveSpeeds)
             {
-                float fraction = TurbineSystem.WindFraction(speed, m_FullPowerWind);
+                float fraction = TurbineWind.FractionAt(speed, m_FullPowerWind, 0f, m_LocalWind.Difference);
                 if (math.isfinite(m_CutOut))
                     fraction *= TurbineSystem.StormThrottle(speed, m_CutOut);
                 writer.TypeBegin("DynamicWindSolar.TurbineCurveRow");

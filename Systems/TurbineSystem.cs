@@ -42,10 +42,11 @@ namespace DynamicWindSolar.Systems
 
         private enum StormRelease { None, InvalidReading, Inactive }
 
-        private sealed class StormRestoration
+        private sealed class OutputRestoration
         {
             public int Failures;
             public bool Reapply;
+            public float? Multiplier;
         }
 
         private struct RotorLimit
@@ -92,6 +93,7 @@ namespace DynamicWindSolar.Systems
         }
 
         private WindSystem m_Wind;
+        private TerrainSystem m_Terrain;
         private WindSystemExtension m_Weather;
         private SimulationSystem m_Simulation;
         private PrefabSystem m_Prefabs;
@@ -107,13 +109,14 @@ namespace DynamicWindSolar.Systems
         private readonly Dictionary<Entity, List<(int Index, float Original, float Written)>> m_OriginalRotorSpeeds =
             new Dictionary<Entity, List<(int Index, float Original, float Written)>>();
         private readonly List<Entity> m_RestoredMeshes = new List<Entity>();
-        private readonly Dictionary<Entity, (float Original, float Written)> m_StormFactors =
-            new Dictionary<Entity, (float Original, float Written)>();
-        private readonly Dictionary<Entity, StormRestoration> m_StormLimitsToRestore = new Dictionary<Entity, StormRestoration>();
-        private readonly List<Entity> m_RestoredStormLimits = new List<Entity>();
+        // A missing Disabled entry has an effective value of 1 and must be restored by removing our entry.
+        private readonly Dictionary<Entity, (float? Original, float? Written, float Multiplier, bool BatteryFloor)> m_OutputFactors =
+            new Dictionary<Entity, (float?, float?, float, bool)>();
+        private readonly Dictionary<Entity, OutputRestoration> m_OutputFactorsToRestore = new Dictionary<Entity, OutputRestoration>();
+        private readonly List<Entity> m_RestoredOutputFactors = new List<Entity>();
         private bool m_RotorCleanupPending;
-        private bool m_ReportedStormSaveFailure;
-        private bool m_ReportedStormRestoreFailure;
+        private bool m_ReportedTurbineSaveFailure;
+        private bool m_ReportedTurbineRestoreFailure;
         private int m_AnnouncedStopped;
         private uint m_LastStormNoticeHour;
         private bool m_SettingsUpdatePending;
@@ -122,6 +125,7 @@ namespace DynamicWindSolar.Systems
         private uint? m_DeferredWindVersion;
         private int m_WindDeferrals;
         private uint m_LastWindReadFrame;
+        private uint m_PlacementWindRevision;
 
         private readonly HashSet<Entity> m_CheckedHubPrefabs = new HashSet<Entity>();
         private readonly Dictionary<Entity, (float Original, float Written)> m_OriginalRatedWinds =
@@ -131,6 +135,7 @@ namespace DynamicWindSolar.Systems
         {
             base.OnCreate();
             m_Wind = World.GetOrCreateSystemManaged<WindSystem>();
+            m_Terrain = World.GetOrCreateSystemManaged<TerrainSystem>();
             m_Weather = World.GetOrCreateSystemManaged<WindSystemExtension>();
             m_Simulation = World.GetOrCreateSystemManaged<SimulationSystem>();
             m_Prefabs = World.GetOrCreateSystemManaged<PrefabSystem>();
@@ -151,10 +156,27 @@ namespace DynamicWindSolar.Systems
 
         public override int GetUpdateInterval(SystemUpdatePhase phase) => UpdateInterval;
 
+        internal bool SaveInProgress => m_Weather.SaveInProgress;
+
+        internal bool WindReady => !m_SettingsUpdatePending && m_Weather.WindReady;
+
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
             ApplySettings(null);
+            m_NoiseFailed = m_NoiseModifiers.Count > 0;
+            m_RotorGeometry.Clear();
+            m_RotorFallbackLogged.Clear();
+#if TESTCONTROL
+            m_LoggedStormBatteries.Clear();
+            m_StormBatteryLog.Clear();
+#endif
             base.OnGamePreload(purpose, mode);
+        }
+
+        protected override void OnGameLoadingComplete(Purpose purpose, GameMode mode)
+        {
+            base.OnGameLoadingComplete(purpose, mode);
+            m_SettingsUpdatePending = mode.IsGame();
         }
 
         protected override void OnDestroy()
@@ -165,49 +187,48 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
-            RestoreStormLimitsAfterSave();
+            if (SaveInProgress)
+                return;
+
+            RestoreStormRotorFactors();
+            RestoreOutputFactorsAfterSave();
             if (m_RotorCleanupPending)
                 RestoreRotorSpeeds();
 
             var settings = Mod.Options;
+            if (!NoiseEnabled(settings))
+                RestoreNoiseModifiers();
             if (settings == null)
                 return;
 
             uint frame = m_Simulation.frameIndex;
             m_Weather.CheckTimeline(frame);
+            if (!WindReady)
+                m_SettingsUpdatePending |= m_Weather.RefreshWindMap(settings);
             UpdateTurbines(settings, frame, m_SettingsUpdatePending);
-            m_Weather.ApplySolarClouds(settings);
         }
 
-        internal void UpdateWhilePaused(Settings settings)
+        internal bool UpdateWhilePaused(Settings settings)
         {
-            if (m_SettingsUpdatePending && m_Simulation.selectedSpeed == 0f)
-                UpdateTurbines(settings, m_Simulation.frameIndex, immediate: true);
-        }
+            if (m_Simulation.selectedSpeed != 0f || SaveInProgress)
+                return false;
 
-        internal void ApplyLoadedStormProtection(Settings settings)
-        {
-            if (settings?.StormControl != true || FeatureFailures.Disabled(Feature.Storm) || math.isfinite(m_Weather.Strength))
-                return;
+            m_SettingsUpdatePending |= m_Weather.RefreshWindMap(settings, whilePaused: true);
+            if (!m_SettingsUpdatePending)
+                return false;
 
-            try
-            {
-                uint frame = m_Simulation.frameIndex;
-                ApplyHubHeight(settings.HubHeight);
-                var map = WindSystemExtension.ReadWindMap(m_Wind);
-                bool storm = true, rotors = false;
-                // The loaded map has no wind version of its own. Leave scheduling to the regular update.
-                ReadTurbines(settings, frame, map, ref storm, ref rotors);
-            }
-            catch (Exception e)
-            {
-                DisableStorm(e);
-            }
+            UpdateTurbines(settings, m_Simulation.frameIndex, immediate: true);
+            if (m_SettingsUpdatePending)
+                return false;
+
+            m_Weather.RefreshSolarPenalty(settings);
+            RefreshMixedOutput(forProduction: false);
+            return true;
         }
 
         private void UpdateTurbines(Settings settings, uint frame, bool immediate)
         {
-            if (!math.isfinite(m_Weather.Strength))
+            if (!m_Weather.WindReady)
                 return;
             uint version = m_Weather.WindVersion;
             // Schedule from the producer's frame, regardless of the order of the two systems.
@@ -215,10 +236,14 @@ namespace DynamicWindSolar.Systems
                 unchecked(frame - m_Weather.LastWindFrame) < UpdateInterval))
                 return;
 
+            if (immediate && settings.HubHeight)
+                ApplyHubHeight(true);
+
             bool storm = settings.StormControl && !FeatureFailures.Disabled(Feature.Storm);
             bool rotors = settings.RealisticRotorSpeed && !m_RotorCleanupPending && !FeatureFailures.Disabled(Feature.Rotor);
-            if (!storm && !rotors)
+            if (!storm && !rotors && !LocalWindEnabled(settings) && !NoiseEnabled(settings))
             {
+                ReleaseOutputFactors();
                 m_SettingsUpdatePending = false;
                 return;
             }
@@ -249,10 +274,7 @@ namespace DynamicWindSolar.Systems
             catch (Exception e)
             {
                 m_SettingsUpdatePending = false;
-                if (storm)
-                    DisableStorm(e);
-                if (rotors)
-                    DisableRotors(e);
+                DisableWindFeatures(settings, e, storm, rotors);
                 return;
             }
             if (rotors)
@@ -292,38 +314,58 @@ namespace DynamicWindSolar.Systems
 
         private bool ReadTurbines(Settings settings, uint frame, NativeArray<Wind> map, ref bool storm, ref bool rotors)
         {
-            bool success = true;
             m_Turbines.CompleteDependency();
             EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
             using var turbines = m_Turbines.ToEntityArray(Allocator.Temp);
 
-            float cutOutMultiplier = CutOutMultiplier(settings);
-            StormEvents shutdowns = default, restarts = default;
-            int totalTurbines = 0, invalidReleases = 0, inactiveReleases = 0;
-            foreach (var entity in turbines)
+            bool local = LocalWindEnabled(settings);
+            WindFarm.Geometry geometry = null;
+            float blend = 1f;
+            try
             {
-                var prefab = EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab;
-                bool isTurbine = EntityManager.HasComponent<WindPoweredData>(prefab);
-                if (!isTurbine && !m_StormLimits.ContainsKey(entity))
-                    continue;
+                ReadWindSites(turbines, map, local, storm || local, NoiseEnabled(settings));
+                geometry = PrepareWindFarm(settings, frame, local, out blend);
+            }
+            catch (Exception e) when (local)
+            {
+                DisableLocalWind(e);
+                local = false;
+                ReadWindSites(turbines, map, local: false, output: storm, noise: NoiseEnabled(settings));
+            }
 
-                if (isTurbine)
-                    totalTurbines++;
-                float rated = isTurbine ? EntityManager.GetComponentData<WindPoweredData>(prefab).m_MaximumWind : float.NaN;
-                float wind = WindSystemExtension.MeasureWind(EntityManager.GetComponentData<Transform>(entity).m_Position, map);
-                if (storm && !m_StormLimitsToRestore.ContainsKey(entity))
+            m_SeenSites.Clear();
+            float cutOutMultiplier = CutOutMultiplier(settings);
+            float strength = WindFarm.Strength(settings);
+            StormEvents shutdowns = default, restarts = default;
+            int invalidReleases = 0, inactiveReleases = 0;
+            bool success = true;
+            for (int step = 0; step < m_WindSites.Count; step++)
+            {
+                int index = geometry == null ? step : geometry.Order[step];
+                var site = m_WindSites[index];
+                var entity = site.Entity;
+                m_SeenSites.Add(entity);
+                float deficit = local ? geometry?.Deficit(index, m_WakeActivity, strength) ?? 0f : 0f;
+                var wind = local ? SampleLocalWind(settings, site, frame, deficit, blend)
+                    : new TurbineWind(math.length(site.Wind), 0f, 0f, 1f);
+                if (local)
+                    m_LocalWind[entity] = wind;
+                var state = StormState.Running;
+                if (storm && !m_OutputFactorsToRestore.ContainsKey(entity))
                 {
                     try
                     {
                         bool hadLimit = m_StormLimits.TryGetValue(entity, out var limit);
-                        var release = UpdateStormLimit(entity, wind, rated * cutOutMultiplier, frame, limit, hadLimit,
-                            ref shutdowns, ref restarts);
+                        var release = UpdateStormLimit(entity, site.Active, wind.StormWind, site.BaseRated * cutOutMultiplier,
+                            frame, limit, hadLimit, ref shutdowns, ref restarts);
                         if (release == StormRelease.InvalidReading)
                             invalidReleases++;
                         else if (release == StormRelease.Inactive)
                             inactiveReleases++;
                         if (hadLimit)
                             m_StormLimits.Remove(entity);
+                        if (m_NextStormLimits.TryGetValue(entity, out limit))
+                            state = limit.State;
                     }
                     catch (Exception e)
                     {
@@ -332,11 +374,48 @@ namespace DynamicWindSolar.Systems
                         DisableStorm(e);
                     }
                 }
-                if (rotors && isTurbine)
+                else if (storm)
+                    state = GetStormState(entity);
+                UpdateUnshadedStorm(site, wind.Ambient, site.BaseRated * cutOutMultiplier, frame, storm && local && geometry != null);
+
+                if (NoiseEnabled(settings))
+                    UpdateTurbineNoise(site, wind.StormWind, state);
+
+                try
+                {
+                    if (local && geometry != null)
+                    {
+                        float efficiency = ForecastSystem.ReadEfficiency(EntityManager, entity, !site.Active, this);
+                        m_WakeActivity[index] = efficiency != 0f && wind.Ambient > 0f && site.Rated > 0f
+                            ? WakeActivity(state) : 0f;
+                    }
+                    if (!m_OutputFactorsToRestore.ContainsKey(entity))
+                    {
+                        if (site.Active && site.SolarProduction > 0 && !m_MixedOutputFailed &&
+                            (state.Factor < 1f || !wind.Neutral))
+                            TrackMixedOutput(site, wind);
+                        else
+                        {
+                            m_MixedOutput.Remove(entity);
+                            ApplyOrdinaryOutput(site, wind, state);
+                        }
+                    }
+#if TESTCONTROL
+                    if (state.Stopped)
+                        TrackStormBattery(entity);
+#endif
+                }
+                catch (Exception e) when (local)
+                {
+                    DisableLocalWind(e);
+                    local = false;
+                    success = false;
+                }
+                if (rotors)
                 {
                     try
                     {
-                        AddRotorSample(prefab, wind, rated);
+                        AddRotorSample(site.Prefab, wind.StormWind * (1f + wind.Gust), site.BaseRated);
                     }
                     catch (Exception e)
                     {
@@ -347,28 +426,27 @@ namespace DynamicWindSolar.Systems
                 }
             }
 
+            ReleaseMissingSites();
+            RestoreNoiseModifiers(missingOnly: NoiseEnabled(settings));
+            m_PlacementWindRevision++;
             if (!storm)
                 return success;
             try
             {
-                // Anything left in the old set dropped out of the building query.
                 int leftQuery = 0;
                 foreach (var entry in m_StormLimits)
                 {
-                    if (m_StormLimitsToRestore.ContainsKey(entry.Key))
+                    if (m_OutputFactorsToRestore.ContainsKey(entry.Key) && m_SeenSites.Contains(entry.Key))
                         m_NextStormLimits.Add(entry.Key, entry.Value);
                     else
-                    {
-                        ReleaseStormFactor(entry.Key);
                         leftQuery++;
-                    }
                 }
                 if (invalidReleases > 0 || inactiveReleases > 0 || leftQuery > 0)
                     Mod.Log.Info($"Storm limits released | Missing measurements={invalidReleases}, " +
                         $"inactive={inactiveReleases}, left turbine query={leftQuery}.");
                 m_StormLimits.Clear();
                 (m_StormLimits, m_NextStormLimits) = (m_NextStormLimits, m_StormLimits);
-                ReportStormEvents(settings, frame, totalTurbines, shutdowns, restarts);
+                ReportStormEvents(settings, frame, m_WindSites.Count, shutdowns, restarts);
             }
             catch (Exception e)
             {
@@ -378,15 +456,13 @@ namespace DynamicWindSolar.Systems
             return success;
         }
 
-        private StormRelease UpdateStormLimit(Entity entity, float wind, float cutOut, uint frame, StormLimit limit, bool hadLimit,
+        private StormRelease UpdateStormLimit(Entity entity, bool active, float wind, float cutOut, uint frame, StormLimit limit, bool hadLimit,
             ref StormEvents shutdowns, ref StormEvents restarts)
         {
-            var building = EntityManager.GetComponentData<Building>(entity);
-            if (BuildingUtils.CheckOption(building, BuildingOption.Inactive))
+            if (!active)
             {
                 if (!hadLimit)
                     return StormRelease.None;
-                ReleaseStormFactor(entity);
                 RecordStormTransition("Storm limit released for inactive turbine", entity, wind, cutOut, 0f);
                 return StormRelease.Inactive;
             }
@@ -399,11 +475,9 @@ namespace DynamicWindSolar.Systems
                 if (++limit.InvalidReadings < InvalidReadingLimit)
                 {
                     m_NextStormLimits.Add(entity, limit);
-                    SetStormFactor(entity, limit.State.Factor);
                 }
                 else
                 {
-                    ReleaseStormFactor(entity);
                     if (limit.State.Stopped)
                     {
                         restarts.Add(float.NaN);
@@ -420,14 +494,7 @@ namespace DynamicWindSolar.Systems
             var previous = limit.State;
             limit.State = AdvanceStorm(limit.State, wind, cutOut, frame);
             if (limit.State.Factor < 1f)
-            {
                 m_NextStormLimits.Add(entity, limit);
-                SetStormFactor(entity, limit.State.Factor);
-            }
-            else if (hadLimit)
-            {
-                ReleaseStormFactor(entity);
-            }
             if (!previous.Stopped && limit.State.Stopped)
             {
                 shutdowns.Add(wind);
@@ -481,32 +548,103 @@ namespace DynamicWindSolar.Systems
             return state;
         }
 
-        private void SetStormFactor(Entity entity, float factor)
+        private void ApplyOrdinaryOutput(WindSite site, TurbineWind wind, StormState storm)
+        {
+            float factor = storm.Factor * wind.OutputFactor(site.Rated);
+            if (!site.Active || factor == 1f)
+                ReleaseOutputFactor(site.Entity);
+            else
+                SetOutputFactor(site.Entity, factor, storm.Factor < 1f);
+        }
+
+        private void SetOutputFactor(Entity entity, float factor, bool stormLimited)
+        {
+            EntityManager.CompleteDependencyBeforeRO<Efficiency>();
+            var buffer = EntityManager.GetBuffer<Efficiency>(entity, true);
+            float? current = ReadDisabledFactor(buffer, out int index);
+            float? original = current;
+            bool ownsFactor = m_OutputFactors.TryGetValue(entity, out var owned) && current == owned.Written;
+            if (ownsFactor)
+                original = owned.Original;
+            else
+                m_OutputFactors.Remove(entity);
+
+            float target = ResolveOutputFactor(entity, buffer, original ?? 1f, factor, stormLimited, out bool batteryFloor);
+            if (!math.isfinite(target))
+                return;
+
+            bool changed = OutputFactorChanged(buffer, current ?? 1f, target);
+            if (changed)
+                current = WriteDisabledFactor(entity, index, target);
+            if (changed || ownsFactor || batteryFloor)
+                m_OutputFactors[entity] = (original, current, factor, batteryFloor);
+        }
+
+        internal float OriginalOutputFactor(Entity entity, float current) =>
+            m_OutputFactors.TryGetValue(entity, out var value) && current == value.Written ? value.Original ?? 1f : current;
+
+        private static float? ReadDisabledFactor(DynamicBuffer<Efficiency> buffer, out int index)
+        {
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                var factor = buffer[i];
+                if (factor.m_Factor == EfficiencyFactor.Disabled)
+                {
+                    index = i;
+                    return factor.m_Efficiency;
+                }
+            }
+            index = -1;
+            return null;
+        }
+
+        private float? WriteDisabledFactor(Entity entity, int index, float? target)
         {
             EntityManager.CompleteDependencyBeforeRW<Efficiency>();
             var buffer = EntityManager.GetBuffer<Efficiency>(entity);
-            float current = ReadDisabledFactor(buffer);
-            float original = OriginalStormFactor(entity, current);
-            float target = original * factor;
-            if (!math.isfinite(target) || current == target)
-                return;
-
-            BuildingUtils.SetEfficiencyFactor(buffer, EfficiencyFactor.Disabled, target);
-            m_StormFactors[entity] = (original, target);
+            if (!target.HasValue)
+                buffer.RemoveAt(index);
+            else if (index >= 0)
+            {
+                var entry = buffer[index];
+                entry.m_Efficiency = target.Value;
+                buffer[index] = entry;
+            }
+            else
+            {
+                BuildingUtils.SetEfficiencyFactor(buffer, EfficiencyFactor.Disabled, target.Value);
+                return ReadDisabledFactor(buffer, out _);
+            }
+            return target;
         }
 
-        internal float OriginalStormFactor(Entity entity, float current) =>
-            m_StormFactors.TryGetValue(entity, out var value) && current == value.Written ? value.Original : current;
-
-        private static float ReadDisabledFactor(DynamicBuffer<Efficiency> buffer)
+        private static bool OutputFactorChanged(DynamicBuffer<Efficiency> buffer, float current, float target)
         {
+            if (current == target)
+                return false;
+            if (RoundedEfficiency(current, 1f) != RoundedEfficiency(target, 1f))
+                return true;
+
+            // Battery support can cross a whole-percent boundary in the product with other factors.
+            float other = OtherEfficiency(buffer);
+            return RoundedEfficiency(current, other) != RoundedEfficiency(target, other);
+        }
+
+        private static float OtherEfficiency(DynamicBuffer<Efficiency> buffer)
+        {
+            float other = 1f;
             foreach (var factor in buffer)
             {
                 if (factor.m_Factor == EfficiencyFactor.Disabled)
-                    return factor.m_Efficiency;
+                    continue;
+                if (!math.isfinite(factor.m_Efficiency) || factor.m_Efficiency <= 0f)
+                    return 0f;
+                other *= factor.m_Efficiency;
             }
-            return 1f;
+            return math.isfinite(other) ? other : 0f;
         }
+
+        private static float RoundedEfficiency(float disabled, float other) => math.round(disabled * other * 100f);
 
         internal static float CutOutMultiplier(Settings settings) => math.clamp(settings.CutOutWind, 150, 300) / 100f;
 
@@ -547,37 +685,43 @@ namespace DynamicWindSolar.Systems
         }
 
         internal StormState GetStormState(Entity entity) =>
-            m_StormLimits.TryGetValue(entity, out var limit) &&
-            (!m_StormLimitsToRestore.ContainsKey(entity) ||
-                (m_StormFactors.TryGetValue(entity, out var owned) && owned.Written != owned.Original))
-                ? limit.State : StormState.Running;
+            m_StormLimits.TryGetValue(entity, out var limit) ? limit.State : StormState.Running;
 
         internal bool HasStormLimits => m_StormLimits.Count > 0;
 
-        private void RestoreStormFactor(Entity entity, bool forSave = false, float? savedLimit = null)
+        private void RestoreOutputFactor(Entity entity, bool forSave = false, float? savedLimit = null)
         {
-            if (!m_StormFactors.TryGetValue(entity, out var value))
+            if (!m_OutputFactors.TryGetValue(entity, out var value))
                 return;
 
             if (EntityManager.HasBuffer<Efficiency>(entity))
             {
-                EntityManager.CompleteDependencyBeforeRW<Efficiency>();
-                var buffer = EntityManager.GetBuffer<Efficiency>(entity);
-                if (ReadDisabledFactor(buffer) == value.Written)
+                EntityManager.CompleteDependencyBeforeRO<Efficiency>();
+                var buffer = EntityManager.GetBuffer<Efficiency>(entity, true);
+                float? current = ReadDisabledFactor(buffer, out int index);
+                if (current == value.Written)
                 {
+                    EntityManager.CompleteDependencyBeforeRO<Building>();
                     bool inactive = EntityManager.HasComponent<Building>(entity) &&
                         BuildingUtils.CheckOption(EntityManager.GetComponentData<Building>(entity), BuildingOption.Inactive);
-                    float target = inactive ? 0f : value.Original * (savedLimit ?? 1f);
-                    if (target != value.Written)
-                        BuildingUtils.SetEfficiencyFactor(buffer, EfficiencyFactor.Disabled, target);
+                    bool batteryFloor = false;
+                    float? target = inactive ? 0f : value.Original;
+                    if (savedLimit.HasValue && !inactive)
+                    {
+                        float limit = ResolveOutputFactor(entity, buffer, value.Original ?? 1f, savedLimit.Value,
+                            GetStormState(entity).Factor < 1f, out batteryFloor);
+                        target = OutputFactorChanged(buffer, current ?? 1f, limit) ? limit : current;
+                    }
+                    if (target != current)
+                        current = WriteDisabledFactor(entity, index, target);
                     if (forSave || (savedLimit.HasValue && !inactive))
                     {
-                        m_StormFactors[entity] = (value.Original, target);
+                        m_OutputFactors[entity] = (value.Original, current, savedLimit ?? value.Multiplier, batteryFloor);
                         return;
                     }
                 }
             }
-            m_StormFactors.Remove(entity);
+            m_OutputFactors.Remove(entity);
         }
 
         private void ReportStormEvents(Settings settings, uint frame, int totalTurbines, StormEvents shutdowns, StormEvents restarts)
@@ -608,7 +752,7 @@ namespace DynamicWindSolar.Systems
             m_AnnouncedStopped = stopped;
             m_LastStormNoticeHour = hour;
             string turbines = totalTurbines == 1 ? "turbine" : "turbines";
-            Mod.Notify(NoticeKind.Storm, $"High winds have stopped {stopped} of {totalTurbines} {turbines}.");
+            Mod.Notify(NoticeKind.Storm, $"High winds have stopped the rotors on {stopped} of {totalTurbines} {turbines}.");
         }
 
         private void AddRotorSample(Entity prefab, float wind, float rated)
@@ -743,36 +887,32 @@ namespace DynamicWindSolar.Systems
 
         internal void ApplyHubHeight(bool enabled)
         {
-            if (enabled && FeatureFailures.Disabled(Feature.HubHeight))
+            if (!enabled)
+            {
+                RestoreHubHeights();
+                return;
+            }
+            if (FeatureFailures.Disabled(Feature.HubHeight))
                 return;
             try
             {
-                UpdateHubHeight(enabled);
+                UpdateHubHeight();
             }
             catch (Exception e)
             {
-                bool first = FeatureFailures.Record(Feature.HubHeight, e);
-                RestoreHubHeights();
-                if (first)
-                    FeatureFailures.Notify(Feature.HubHeight);
+                var cleanup = new Cleanup();
+                cleanup.Record("hub height", e, error =>
+                {
+                    if (FeatureFailures.Record(Feature.HubHeight, error))
+                        FeatureFailures.Notify(Feature.HubHeight);
+                });
+                cleanup.Run("hub height restoration", () => RestoreHubHeights(cleanup: cleanup));
+                cleanup.Report("Disabling hub height");
             }
         }
 
-        private void UpdateHubHeight(bool enabled)
+        private void UpdateHubHeight()
         {
-            if (!enabled)
-            {
-                if (m_OriginalRatedWinds.Count > 0)
-                    m_TurbinePrefabs.CompleteDependency();
-                foreach (var entry in m_OriginalRatedWinds)
-                {
-                    RestoreHubHeight(entry.Key, entry.Value);
-                }
-                m_OriginalRatedWinds.Clear();
-                m_CheckedHubPrefabs.Clear();
-                return;
-            }
-
             EntityManager.CompleteDependencyBeforeRO<ObjectGeometryData>();
             using var prefabs = ReadTurbinePrefabs();
             foreach (var entity in prefabs)
@@ -790,7 +930,7 @@ namespace DynamicWindSolar.Systems
                     continue;
 
                 float height = ReadHubHeight(EntityManager, entity);
-                float multiplier = HubHeightMultiplier(height, enabled);
+                float multiplier = HubHeightMultiplier(height, enabled: true);
 
                 // The game measures all turbines at the same height, so adjust the wind needed for rated power.
                 float rated = original.m_MaximumWind / multiplier;
@@ -804,81 +944,104 @@ namespace DynamicWindSolar.Systems
             }
         }
 
-        private void RestoreHubHeight(Entity entity, (float Original, float Written) value)
+        private bool RestoreHubHeight(Entity entity, (float Original, float Written) value)
         {
             if (!EntityManager.HasComponent<WindPoweredData>(entity))
-                return;
+                return false;
             var data = EntityManager.GetComponentData<WindPoweredData>(entity);
-            if (data.m_MaximumWind == value.Written)
-            {
-                data.m_MaximumWind = value.Original;
-                EntityManager.SetComponentData(entity, data);
-            }
+            if (data.m_MaximumWind != value.Written)
+                return false;
+            data.m_MaximumWind = value.Original;
+            EntityManager.SetComponentData(entity, data);
+            return true;
         }
 
-        private void RestoreHubHeights()
+        private void RestoreHubHeights(bool forSave = false, Cleanup cleanup = null)
         {
             var restored = new List<Entity>();
             foreach (var entry in m_OriginalRatedWinds)
             {
                 try
                 {
-                    RestoreHubHeight(entry.Key, entry.Value);
+                    m_TurbinePrefabs.CompleteDependency();
+                    if (RestoreHubHeight(entry.Key, entry.Value) && forSave)
+                        m_CheckedHubPrefabs.Remove(entry.Key);
                     restored.Add(entry.Key);
                 }
                 catch (Exception e)
                 {
-                    FeatureFailures.Record(Feature.HubHeight, e);
+                    if (cleanup != null)
+                        cleanup.Record("hub height restoration", e, error => FeatureFailures.Record(Feature.HubHeight, error));
+                    else
+                        FeatureFailures.Record(Feature.HubHeight, e);
                 }
             }
             foreach (var entity in restored)
                 m_OriginalRatedWinds.Remove(entity);
-            m_CheckedHubPrefabs.Clear();
+            if (!forSave)
+                m_CheckedHubPrefabs.Clear();
         }
 
         internal void ApplySettings(Settings settings)
         {
+            var cleanup = new Cleanup();
+            cleanup.Run("storm rotor efficiency", () => RestoreStormRotorFactors(cleanup));
             m_SettingsUpdatePending = settings != null;
+            if (!NoiseEnabled(settings))
+                cleanup.Run("noise", () => RestoreNoiseModifiers(cleanup: cleanup));
             if (settings == null)
             {
                 ResetWindTiming();
-                m_ReportedStormSaveFailure = false;
-                m_ReportedStormRestoreFailure = false;
+                cleanup.Run("local wind", ClearLocalWind);
+                m_LocalWindFailed = m_MixedOutputFailed = m_StormRotorFailed = false;
+                m_ReportedTurbineSaveFailure = false;
+                m_ReportedTurbineRestoreFailure = false;
             }
-            if (settings?.StormControl != true)
+            if (settings?.StormControl != true && (settings == null || m_StormLimits.Count > 0))
             {
-                int count = ReleaseStormLimits();
-                if (count > 0)
-                    Mod.Log.Info($"Storm limits released | Storm protection turned off, limits={count}.");
+                cleanup.Run("storm limits", () =>
+                {
+                    int count = ReleaseStormLimits(cleanup);
+                    if (count > 0)
+                        Mod.Log.Info($"Storm limits released | Storm protection turned off, limits={count}.");
+                });
+            }
+            if (!LocalWindEnabled(settings) && m_LocalWind.Count > 0)
+            {
+                cleanup.Run("local wind", ClearLocalWind);
+                cleanup.Run("local wind efficiency", () => ReleaseOutputFactors(
+                    keepStorm: settings?.StormControl == true, cleanup: cleanup));
             }
             if (settings?.RealisticRotorSpeed != true)
             {
-                ClearRotorLimits();
-                RestoreRotorSpeeds();
+                cleanup.Run("rotor limits", ClearRotorLimits);
+                cleanup.Run("rotor speeds", () => RestoreRotorSpeeds(cleanup));
             }
             if (settings?.HubHeight != true)
-                ApplyHubHeight(false);
-            else if (Game.SceneFlow.GameManager.instance.gameMode.IsGame())
-                ApplyHubHeight(true);
+                cleanup.Run("hub heights", () => RestoreHubHeights(cleanup: cleanup));
+            else
+                cleanup.Run("hub heights", () =>
+                {
+                    if (Game.SceneFlow.GameManager.instance.gameMode.IsGame())
+                        ApplyHubHeight(true);
+                });
+            cleanup.Report("Turbine settings");
         }
 
-        private int ReleaseStormLimits()
+        private int ReleaseStormLimits(Cleanup cleanup = null)
         {
             m_AnnouncedStopped = 0;
-            foreach (var entity in m_StormLimits.Keys)
-                QueueStormRestoration(entity, reapply: false);
-            foreach (var entity in m_NextStormLimits.Keys)
-                QueueStormRestoration(entity, reapply: false);
+            int count = m_StormLimits.Count;
             m_StormLimits.Clear();
             m_NextStormLimits.Clear();
-            int pending = m_StormLimitsToRestore.Count;
-            RestoreStormLimitsAfterSave();
-            int released = pending - m_StormLimitsToRestore.Count;
-            return released;
+            m_UnshadedStorm.Clear();
+            ReleaseOutputFactors(cleanup: cleanup);
+            return count;
         }
 
         internal void ResetWindTiming()
         {
+            m_PlacementWindRevision++;
             m_ProcessedWindVersion = m_ReadWindVersion = m_DeferredWindVersion = null;
             m_WindDeferrals = 0;
             m_LastWindReadFrame = 0;
@@ -886,20 +1049,43 @@ namespace DynamicWindSolar.Systems
 
         internal void ResetWeatherHistory()
         {
+            m_SettingsUpdatePending = true;
             ResetWindTiming();
+            ClearLocalWind();
             ReleaseStormLimits();
             ClearRotorLimits();
             RestoreRotorSpeeds();
         }
 
+        private void DisableWindFeatures(Settings settings, Exception error, bool storm, bool rotors)
+        {
+            var cleanup = new Cleanup();
+            if (LocalWindEnabled(settings))
+                cleanup.Run("local wind", () => DisableLocalWind(error));
+            if (storm)
+                cleanup.Run("storm protection", () => DisableStorm(error));
+            if (rotors)
+                cleanup.Run("rotor speed", () => DisableRotors(error));
+            if (NoiseEnabled(settings))
+                cleanup.Record("turbine noise", error, DisableNoise);
+            cleanup.Report("Disabling turbine features");
+        }
+
         private void DisableStorm(Exception exception)
         {
-            bool first = FeatureFailures.Record(Feature.Storm, exception);
-            int released = ReleaseStormLimits();
-            if (released > 0)
-                Mod.Log.Info($"Storm limits released | Storm protection failed, turbines={released}.");
-            if (first)
-                FeatureFailures.Notify(Feature.Storm);
+            var cleanup = new Cleanup();
+            cleanup.Record("storm protection", exception, error =>
+            {
+                if (FeatureFailures.Record(Feature.Storm, error))
+                    FeatureFailures.Notify(Feature.Storm);
+            });
+            cleanup.Run("storm limits", () =>
+            {
+                int released = ReleaseStormLimits(cleanup);
+                if (released > 0)
+                    Mod.Log.Info($"Storm limits released | Storm protection failed, turbines={released}.");
+            });
+            cleanup.Report("Disabling storm protection");
         }
 
         private void ClearRotorLimits()
@@ -913,14 +1099,20 @@ namespace DynamicWindSolar.Systems
 
         private void DisableRotors(Exception exception)
         {
-            bool first = FeatureFailures.Record(Feature.Rotor, exception);
-            ClearRotorLimits();
-            RestoreRotorSpeeds();
-            if (first)
+            var cleanup = new Cleanup();
+            cleanup.Record("rotor speed", exception, ReportRotorFailure);
+            cleanup.Run("rotor limits", ClearRotorLimits);
+            cleanup.Run("rotor speeds", () => RestoreRotorSpeeds(cleanup));
+            cleanup.Report("Disabling realistic rotor speed");
+        }
+
+        private static void ReportRotorFailure(Exception error)
+        {
+            if (FeatureFailures.Record(Feature.Rotor, error))
                 FeatureFailures.Notify(Feature.Rotor);
         }
 
-        private void RestoreRotorSpeeds()
+        private void RestoreRotorSpeeds(Cleanup cleanup = null)
         {
             foreach (var entry in m_OriginalRotorSpeeds)
             {
@@ -935,8 +1127,10 @@ namespace DynamicWindSolar.Systems
                 }
                 catch (Exception e)
                 {
-                    if (FeatureFailures.Record(Feature.Rotor, e))
-                        FeatureFailures.Notify(Feature.Rotor);
+                    if (cleanup != null)
+                        cleanup.Record("rotor speed restoration", e, ReportRotorFailure);
+                    else
+                        ReportRotorFailure(e);
                 }
             }
             foreach (var mesh in m_RestoredMeshes)
@@ -947,85 +1141,100 @@ namespace DynamicWindSolar.Systems
 
         public void PreSerialize(Context context)
         {
-            try
+            m_SettingsUpdatePending = Mod.Options != null;
+            var cleanup = new Cleanup();
+            var noiseRetries = new List<Entity>();
+            cleanup.Run("noise", () => RestoreNoiseModifiers(forSave: true, cleanup: cleanup, retry: noiseRetries));
+            cleanup.Run("storm rotor efficiency", () => RestoreStormRotorFactors(cleanup));
+            cleanup.Run("output efficiency", () => ReleaseOutputFactorsBeforeSave(cleanup));
+            cleanup.Run("rotor speeds", () => RestoreRotorSpeeds(cleanup));
+            cleanup.Run("hub heights", () => RestoreHubHeights(forSave: true, cleanup: cleanup));
+            foreach (var entity in noiseRetries)
             {
-                // Mark every limit for restoration before releasing any of them.
-                foreach (var entity in m_StormLimits.Keys)
-                    QueueStormRestoration(entity, reapply: true);
-                foreach (var entry in m_StormLimitsToRestore)
-                {
-                    TryRestoreStormFactor(entry.Key, entry.Value, beforeSave: true);
-                }
-
-                if (m_RotorCleanupPending)
-                    RestoreRotorSpeeds();
+                cleanup.Run("noise restoration retry", () => RestoreNoiseModifier(entity, m_NoiseModifiers[entity]),
+                    error => Mod.Log.Error($"Could not restore turbine noise before saving after retry. Turbine={entity.Index}/{entity.Version}. {error}"));
             }
-            catch (Exception e)
-            {
-                Mod.Log.WarnSaveFailure(ref m_ReportedStormSaveFailure, "Could not finish turbine cleanup before saving", e);
-            }
+            cleanup.Report("Turbine save cleanup");
         }
 
-        internal void RestoreStormLimitsAfterSave()
+        private void ReleaseOutputFactorsBeforeSave(Cleanup cleanup)
         {
-            foreach (var entry in m_StormLimitsToRestore)
+            // Mark every owned factor for restoration before releasing any of them.
+            foreach (var entity in m_OutputFactors.Keys)
+                if (!m_OutputFactorsToRestore.ContainsKey(entity))
+                    QueueOutputRestoration(entity, reapply: true);
+            foreach (var entry in m_OutputFactorsToRestore)
+                TryRestoreOutputFactor(entry.Key, entry.Value, beforeSave: true, cleanup: cleanup);
+        }
+
+        internal void RestoreOutputFactorsAfterSave(Cleanup cleanup = null)
+        {
+            foreach (var entry in m_OutputFactorsToRestore)
             {
                 var entity = entry.Key;
-                float? factor = entry.Value.Reapply && m_StormLimits.TryGetValue(entity, out var limit)
-                    ? limit.State.Factor : null;
-                if (TryRestoreStormFactor(entity, entry.Value, factor: factor))
-                    m_RestoredStormLimits.Add(entity);
+                float? factor = entry.Value.Reapply && m_OutputFactors.TryGetValue(entity, out var value)
+                    ? entry.Value.Multiplier ?? value.Multiplier : null;
+                if (TryRestoreOutputFactor(entity, entry.Value, factor: factor, cleanup: cleanup))
+                    m_RestoredOutputFactors.Add(entity);
             }
-            foreach (var entity in m_RestoredStormLimits)
-                m_StormLimitsToRestore.Remove(entity);
-            m_RestoredStormLimits.Clear();
+            foreach (var entity in m_RestoredOutputFactors)
+                m_OutputFactorsToRestore.Remove(entity);
+            m_RestoredOutputFactors.Clear();
         }
 
-        private StormRestoration QueueStormRestoration(Entity entity, bool reapply)
+        private OutputRestoration QueueOutputRestoration(Entity entity, bool reapply, float? multiplier = null)
         {
-            if (!m_StormLimitsToRestore.TryGetValue(entity, out var pending))
+            if (!m_OutputFactorsToRestore.TryGetValue(entity, out var pending))
             {
-                pending = new StormRestoration();
-                m_StormLimitsToRestore.Add(entity, pending);
+                pending = new OutputRestoration();
+                m_OutputFactorsToRestore.Add(entity, pending);
             }
             pending.Reapply = reapply;
+            pending.Multiplier = multiplier;
             return pending;
         }
 
-        private void ReleaseStormFactor(Entity entity)
+        private void ReleaseOutputFactor(Entity entity)
         {
             try
             {
-                RestoreStormFactor(entity);
+                RestoreOutputFactor(entity);
             }
             catch (Exception e)
             {
-                RecordStormRestoreFailure(QueueStormRestoration(entity, reapply: false), e);
+                RecordOutputRestoreFailure(QueueOutputRestoration(entity, reapply: false), e);
             }
         }
 
-        private bool TryRestoreStormFactor(Entity entity, StormRestoration pending, bool beforeSave = false, float? factor = null)
+        private bool TryRestoreOutputFactor(Entity entity, OutputRestoration pending, bool beforeSave = false,
+            float? factor = null, Cleanup cleanup = null)
         {
+            // The temporary rotor write shares this factor. Keep ownership until that write is released.
+            if (m_StormRotorFactors.ContainsKey(entity))
+                return false;
             try
             {
-                RestoreStormFactor(entity, beforeSave && pending.Reapply, factor);
+                RestoreOutputFactor(entity, beforeSave && pending.Reapply, factor);
                 return true;
             }
             catch (Exception e)
             {
-                RecordStormRestoreFailure(pending, e, beforeSave);
+                if (cleanup != null)
+                    cleanup.Record("output efficiency restoration", e, error => RecordOutputRestoreFailure(pending, error, beforeSave));
+                else
+                    RecordOutputRestoreFailure(pending, e, beforeSave);
                 return false;
             }
         }
 
-        private void RecordStormRestoreFailure(StormRestoration pending, Exception error, bool beforeSave = false)
+        private void RecordOutputRestoreFailure(OutputRestoration pending, Exception error, bool beforeSave = false)
         {
-            Mod.Log.WarnSaveFailure(ref m_ReportedStormSaveFailure, "Could not restore a turbine storm factor", error);
-            if (!m_ReportedStormRestoreFailure && (beforeSave || ++pending.Failures >= InvalidReadingLimit))
+            Mod.Log.WarnSaveFailure(ref m_ReportedTurbineSaveFailure, "Could not restore a turbine efficiency factor", error);
+            if (!m_ReportedTurbineRestoreFailure && (beforeSave || ++pending.Failures >= InvalidReadingLimit))
             {
-                m_ReportedStormRestoreFailure = true;
-                Mod.Notify(NoticeKind.Failure, (beforeSave ? "A turbine's storm limit could not be released before saving. "
-                    : "A turbine's storm limit could not be restored after repeated attempts. ") +
+                m_ReportedTurbineRestoreFailure = true;
+                Mod.Notify(NoticeKind.Failure, (beforeSave ? "A turbine's efficiency factor could not be released before saving. "
+                    : "A turbine's efficiency factor could not be restored after repeated attempts. ") +
                     "Create a bug report in Options > Dynamic Wind & Solar.");
             }
         }

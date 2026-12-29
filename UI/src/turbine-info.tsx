@@ -1,3 +1,4 @@
+import { useLocalization } from "cs2/l10n";
 import { getModule } from "cs2/modding";
 import type { InfoRowProps, InfoSectionProps } from "cs2/ui";
 import type { ComponentType, PropsWithChildren } from "react";
@@ -18,6 +19,9 @@ interface TurbineData {
     windUnknown: boolean;
     wind: Reading;
     windEfficiency: Reading;
+    windShadow: Reading;
+    windShadowGain: Reading;
+    noiseNow: Reading;
     output: Reading;
     rated: Reading;
     fullPower: Reading;
@@ -29,6 +33,7 @@ interface TurbineData {
     restartMinute?: Reading;
     solarOutput?: Reading;
     solarRated?: Reading;
+    floorLeak?: Reading;
     runningCost?: Reading;
     curve: CurveRow[];
 }
@@ -97,6 +102,7 @@ function PowerCurve({ rows, wind }: { rows: CurveRow[]; wind: Reading }) {
 }
 
 export function TurbineInfo(data: TurbineData) {
+    const { translate } = useLocalization();
     let InfoSection: ComponentType<PropsWithChildren<InfoSectionProps>>;
     let InfoRow: ComponentType<InfoRowProps>;
     try {
@@ -110,15 +116,25 @@ export function TurbineInfo(data: TurbineData) {
     if (!Array.isArray(data.curve)) return null;
     const wind = data.windUnknown ? null : data.wind;
     const mixedOutput = data.solarRated != null && (data.rated ?? 0) > 0;
-    const outputTooltip = mixedOutput ? "Estimated from the plant’s combined wind and solar output." : undefined;
+    const outputTooltip = mixedOutput
+        ? "Estimated from combined output. Solar generation follows sunlight and cloud cover."
+        : undefined;
 
     return (
         <InfoSection disableFocus>
             <InfoRow left="Turbine status" right={data.status} />
             {data.reason && <div className={styles.reason}>{data.reason}</div>}
             {data.restartMinute != null && <InfoRow left="Forecast restart" right={forecastTime(data.restartMinute)} />}
-            <InfoRow left="Wind at turbine height" right={reading(wind, 1, " km/h")} />
+            <InfoRow left="Wind at turbine height" right={reading(wind, 1, " km/h")}
+                tooltip="Displayed wind includes shadow effects and local gusts. Storm protection ignores local gusts." />
             <InfoRow left="Wind efficiency" right={reading(data.windEfficiency, 0, "%")} />
+            {data.windShadowGain != null && <InfoRow left="Wind shadow"
+                right={`+${reading(data.windShadowGain, 1, " MW")}`} />}
+            {data.windShadow != null && <InfoRow left="Wind shadow"
+                right={data.windShadow === 0 ? "none" : data.windShadow < 0 ? `+${reading(-data.windShadow, data.windShadow > -1 ? 1 : 0, "%")}`
+                    : data.windShadow < 1 ? "<1% loss" : `-${reading(data.windShadow, 0, "%")}`} />}
+            {data.noiseNow != null && <InfoRow left={translate("DynamicWindSolar.TURBINE[NoiseNow]", "Noise now") ?? "Noise now"}
+                right={reading(data.noiseNow, 0, "%")} />}
             <InfoRow left="Wind output" right={output(data.output, data.rated, true)} tooltip={outputTooltip} />
             <InfoRow left="Full power at" right={reading(data.fullPower, 1, " km/h")} />
             {data.stormProtection && (
@@ -131,6 +147,9 @@ export function TurbineInfo(data: TurbineData) {
             <InfoRow left="Turbine height" right={reading(data.hubHeight, 0, " m")} />
             {data.solarRated != null &&
                 <InfoRow left="Solar output" right={output(data.solarOutput, data.solarRated)} tooltip={outputTooltip} />}
+            {data.floorLeak != null && <InfoRow left="Battery floor generation"
+                right={data.floorLeak < 0.001 ? "<0.001 MW" : reading(data.floorLeak, 3, " MW")}
+                tooltip="Residual generation from keeping the battery available during storm protection. It is excluded from output-based running costs." />}
             {data.runningCost != null && <InfoRow left="Running cost" right={reading(data.runningCost, 0, "%")} />}
             <PowerCurve rows={data.curve} wind={wind} />
         </InfoSection>

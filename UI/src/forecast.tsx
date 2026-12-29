@@ -58,7 +58,7 @@ interface TurbineModel {
     rated: Reading;
     low: Reading;
     high: Reading;
-    status: "Running" | "Throttled" | "Stopped" | "Mixed";
+    status: "Running" | "Throttled" | "Storm stopped" | "Unavailable" | "Mixed";
 }
 
 interface TurbineHeight {
@@ -161,10 +161,11 @@ function Money({ money }: { money: MoneyForecast }) {
                     <strong>{moneyAmount(money.exportValue)}</strong>
                 </div>
                 <div className={styles.reading}>
-                    <span className={styles.secondary}>If exported</span>
+                    <span className={styles.secondary}>Profit if all sold</span>
                     <strong><Balance value={money.balance} /></strong>
                 </div>
             </div>
+            <div className={styles.secondary}>Export value minus upkeep. The city may use some of this power itself.</div>
             <div className={styles.importValue}>
                 <span>Import saved if used in the city</span>
                 <strong>{moneyAmount(money.importValue)}</strong>
@@ -174,7 +175,7 @@ function Money({ money }: { money: MoneyForecast }) {
                 <span className={styles.count}>#</span>
                 <span className={styles.moneyColumn}>Upkeep</span>
                 <span className={styles.moneyColumn}>Export value</span>
-                <span className={styles.moneyColumn}>If exported</span>
+                <span className={styles.moneyColumn}>Profit if sold</span>
             </div>
             {money.models.map(model => (
                 <div className={styles.tableRow} key={model.id}>
@@ -397,7 +398,7 @@ function AlertList({ alerts }: { alerts: ForecastAlert[] }) {
                     )}
                     {alert.kind === "Storm" && (
                         <div className={styles.alertDetails}>
-                            {`Up to ${alert.peakStopped} of ${alert.totalTurbines} ${alert.totalTurbines === 1 ? "turbine" : "turbines"} may stop at the same time.`}
+                            {`Up to ${alert.peakStopped} of ${alert.totalTurbines} ${alert.totalTurbines === 1 ? "turbine" : "turbines"} may stop generating wind power at the same time.`}
                             {alert.models.length > 0 && (
                                 <div>{`Maximum affected by model · ${alert.models.map(({ name, count }) => `${name} ×${count}`).join(", ")}`}</div>
                             )}
@@ -544,7 +545,7 @@ function Turbines({ models }: { models: TurbineModel[] }) {
                         <span role="cell" className={styles.power}>
                             {model.low == null || model.high == null ? unknown : `${number(model.low, 1)}–${number(model.high, 1)}`}
                         </span>
-                        <span role="cell" className={`${styles.status} ${styles[model.status.toLowerCase()] ?? ""}`}>{model.status}</span>
+                        <span role="cell" className={`${styles.status} ${styles[model.status === "Storm stopped" ? "stopped" : model.status.toLowerCase()] ?? ""}`}>{model.status}</span>
                     </div>
                 ))}
             </div>

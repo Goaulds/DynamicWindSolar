@@ -18,13 +18,26 @@ namespace DynamicWindSolar.Systems
         internal const int UpdateInterval = 512;
         internal const float FramesPerDay = 262144f;
 
+        // The speed conversion uses 45 km/h at the map's common sampling height.
+        private const float ReferenceMapWind = 0.40f;
+        private const float SiteGainKnee = 1.11f;
+        private const float SiteGainLimit = 1.40f;
         private const double PassingCloudNoiseScale = 32.0;
         private const float PassingCloudSeed = 129.7f;
+
+        private struct WindMapCell
+        {
+            public Wind Original;
+            public Wind Written;
+        }
 
         [BurstCompile]
         private struct ScaleWindJob : IJob
         {
             public NativeArray<Wind> Map;
+            public NativeArray<WindMapCell> Cells;
+            public bool HasPrevious;
+            public bool Compress;
             public float Strength;
             public float Cosine;
             public float Sine;
@@ -33,19 +46,46 @@ namespace DynamicWindSolar.Systems
             {
                 for (int i = 0; i < Map.Length; i++)
                 {
-                    float2 wind = Map[i].m_Wind;
+                    Wind current = Map[i];
+                    WindMapCell cell = HasPrevious ? Cells[i] : default;
+                    Wind original = HasPrevious && SameWind(current, cell.Written) ? cell.Original : current;
+                    float2 wind = Compress ? CompressSiteWind(original.m_Wind) : original.m_Wind;
                     // The panel measures compass heading from +y toward +x.
-                    Map[i] = new Wind
+                    var written = new Wind
                     {
                         m_Wind = Strength * new float2(
                             wind.x * Cosine + wind.y * Sine,
                             wind.y * Cosine - wind.x * Sine)
                     };
+                    Cells[i] = new WindMapCell { Original = original, Written = written };
+                    Map[i] = written;
                 }
             }
         }
 
+        private static bool SameWind(Wind first, Wind second) =>
+            math.all(math.asuint(first.m_Wind) == math.asuint(second.m_Wind));
+
+        private static float2 CompressSiteWind(float2 wind)
+        {
+            const float knee = ReferenceMapWind * SiteGainKnee;
+            float squared = math.lengthsq(wind);
+            if (squared <= knee * knee || !math.isfinite(squared))
+                return wind;
+
+            // Both the local wind and its reference get the weather multiplier after this step.
+            float gain = math.sqrt(squared) / ReferenceMapWind;
+            float excess = math.max(0f, gain - SiteGainKnee);
+            float scale = 1f + math.sqrt(excess / (SiteGainLimit - SiteGainKnee));
+            return wind * ((SiteGainKnee + excess / (scale * scale)) / gain);
+        }
+
         private WindSystem m_Wind;
+        private NativeArray<WindMapCell> m_WindMapCells;
+        private NativeArray<Wind> m_WrittenWindMap;
+        private JobHandle m_WindMapJob;
+        private bool m_WindMapNeedsResume;
+        private SaveGameSystem m_SaveGame;
         private ClimateSystem m_Climate;
         private PlanetarySystem m_Planet;
         private SimulationSystem m_Simulation;
@@ -75,7 +115,6 @@ namespace DynamicWindSolar.Systems
         private float m_OriginalSolarPenalty;
         private float m_SolarPenaltyWritten;
         private bool m_SolarPenaltyCleanupPending;
-        private bool m_ReportedCloudSaveFailure;
 
         internal float Strength { get; private set; } = float.NaN;
         internal float DirectionChange { get; private set; }
@@ -83,13 +122,47 @@ namespace DynamicWindSolar.Systems
         internal uint FrontSeed { get; private set; }
         internal float ClimateDate => SeasonalClimate.WrapDate((float)m_Climate.currentDate);
 
-        internal (float Natural, float Effective) SolarClouds =>
-            m_LastSolarClouds ?? (ReadNaturalCloudValue(), ReadNaturalCloudValue());
+        internal (float Natural, float Effective) SolarClouds
+        {
+            get
+            {
+                if (m_LastSolarClouds is { } clouds)
+                    return clouds;
+
+                // UI and paused mixed turbines can need solar input before the first production tick.
+                float natural = ReadNaturalCloudValue();
+                float cover = FrontActive && math.isfinite(natural) &&
+                    !FeatureFailures.Disabled(Feature.FrontClouds) && !ForeignCloudOverride.HasValue
+                    ? math.max(natural, math.min(1f, natural + m_CloudIncrease)) : natural;
+                var settings = Mod.Options;
+                return (natural, settings != null && !FeatureFailures.Disabled(Feature.Solar)
+                    ? AdjustSolarClouds(settings, cover) : cover);
+            }
+        }
+
+        internal float CurrentClearSun() => ForecastSystem.ReadCurrentSun(m_Planet);
+
+        internal float CurrentSolarFraction(bool forProduction = false)
+        {
+            float sun = CurrentClearSun();
+            if (sun == 0f)
+                return 0f;
+            m_ElectricityParameters.CompleteDependency();
+            float penalty = m_ElectricityParameters.CalculateEntityCount() == 1
+                ? m_ElectricityParameters.GetSingleton<ElectricityParameterData>().m_CloudinessSolarPenalty : float.NaN;
+            float clouds = forProduction ? m_Climate.cloudiness.value : SolarClouds.Effective;
+            return SolarFraction(sun, clouds, penalty);
+        }
+
+        internal static float SolarFraction(float sun, float clouds, float penalty) =>
+            sun == 0f ? 0f : math.isfinite(sun) && math.isfinite(clouds) && math.isfinite(penalty)
+                ? math.saturate(sun * (1f - math.saturate(clouds) * math.saturate(penalty))) : float.NaN;
 
         protected override void OnCreate()
         {
             base.OnCreate();
             m_Wind = World.GetOrCreateSystemManaged<WindSystem>();
+            m_SaveGame = World.GetOrCreateSystemManaged<SaveGameSystem>();
             m_Climate = World.GetOrCreateSystemManaged<ClimateSystem>();
             m_Planet = World.GetOrCreateSystemManaged<PlanetarySystem>();
             m_Simulation = World.GetOrCreateSystemManaged<SimulationSystem>();
@@ -106,8 +179,8 @@ namespace DynamicWindSolar.Systems
             FrontSeed = 0;
             LastWindFrame = 0;
             Strength = float.NaN;
+            DirectionChange = 0f;
             m_LastWeather = null;
-            m_ReportedCloudSaveFailure = false;
             m_SeasonalClimate.Reset();
 #if TESTCONTROL
             TestControl.Clear();
@@ -130,6 +203,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+            if (SaveInProgress)
+                return;
+
             RetrySolarPenaltyCleanup();
             var settings = Mod.Options;
             if (settings == null)
@@ -143,7 +219,17 @@ namespace DynamicWindSolar.Systems
             TestControl.Poll(m_Simulation.frameIndex / (double)FramesPerDay,
                 World.GetOrCreateSystemManaged<TimeSystem>().normalizedTime);
 #endif
-            UpdateWind(settings, frame);
+            TryUpdateWind(settings, frame);
+            RefreshSolarPenalty(settings);
+            World.GetExistingSystemManaged<TurbineSystem>()?.ApplyHubHeight(settings.HubHeight);
+        }
+
+        internal bool SaveInProgress => m_SaveGame.Enabled;
+
+        internal bool WindReady => m_LastWeather.HasValue && !m_WindMapNeedsResume && math.isfinite(Strength);
+
+        internal void RefreshSolarPenalty(Settings settings)
+        {
             if (!m_SolarPenaltyCleanupPending && !FeatureFailures.Disabled(Feature.Solar))
             {
                 try
@@ -155,7 +241,6 @@ namespace DynamicWindSolar.Systems
                     DisableSolar(e);
                 }
             }
-            World.GetExistingSystemManaged<TurbineSystem>()?.ApplyHubHeight(settings.HubHeight);
         }
 
         // Lets the turbines react to each new wind map once.
@@ -182,6 +267,7 @@ namespace DynamicWindSolar.Systems
             {
                 Strength = float.NaN;
                 LastWindFrame = 0;
+                m_WindMapNeedsResume = false;
 #if TESTCONTROL
                 TestControl.Clear();
 #endif
@@ -206,15 +292,22 @@ namespace DynamicWindSolar.Systems
             return m_SeasonalClimate;
         }
 
-        private void UpdateWind(Settings settings, uint frame)
+        private static (bool Dynamic, int Strength, int Variation, int Direction, int Offset, bool Seasonal, bool Fronts)
+            WindSettings(Settings settings) => (settings.DynamicWind, settings.WindStrength, settings.WindVariation,
+                settings.WindDirectionRange, settings.PrevailingDirectionOffset, settings.SeasonalWind, settings.WeatherFronts);
+
+        private bool TryUpdateWind(Settings settings, uint frame)
         {
+            var map = m_Wind.GetMap(readOnly: true, out _);
+            if (!map.IsCreated || map.Length == 0)
+                return false;
+
             double day = frame / (double)FramesPerDay;
             float date = ClimateDate;
             float natural = ReadNaturalCloudValue();
             var weather = WeatherModel.Evaluate(day, date, settings, natural, ReadSeasonalClimate(), FrontSeed);
             m_LastWeather = (frame, date, natural, weather);
-            m_WindSettings = (settings.DynamicWind, settings.WindStrength, settings.WindVariation,
-                settings.WindDirectionRange, settings.PrevailingDirectionOffset, settings.SeasonalWind, settings.WeatherFronts);
+            m_WindSettings = WindSettings(settings);
             bool wasFrontActive = FrontActive;
             if (weather.ActiveFront is WeatherModel.Front front)
             {
@@ -235,18 +328,97 @@ namespace DynamicWindSolar.Systems
             }
             Strength = weather.Strength;
             DirectionChange = math.degrees(weather.Angle);
-            math.sincos(weather.Angle, out float sine, out float cosine);
-
-            // WindSystem has just rebuilt this map, so scaling does not accumulate.
-            var map = m_Wind.GetMap(readOnly: false, out var previousWriter);
-            var job = new ScaleWindJob { Map = map, Strength = Strength, Cosine = cosine, Sine = sine };
-            Dependency = job.Schedule(JobHandle.CombineDependencies(previousWriter, Dependency));
-            m_Wind.AddWriter(Dependency);
+            ApplyWindMap(weather.Angle, settings.DynamicWind);
             LastWindFrame = frame;
             WindVersion++;
 
             if (FrontActive && !wasFrontActive && settings.ShowNotifications)
                 NotifyFront();
+            return true;
+        }
+
+        private void ApplyWindMap(float angle, bool compress)
+        {
+            if (!compress && Strength == 1f && angle == 0f)
+            {
+                RestoreWindMap();
+                m_WindMapNeedsResume = false;
+                return;
+            }
+
+            var map = m_Wind.GetMap(readOnly: false, out var accesses);
+            if (!map.IsCreated || map.Length == 0)
+                return;
+            if (!m_WindMapCells.IsCreated || m_WindMapCells.Length != map.Length)
+            {
+                DisposeWindMapCells();
+                m_WindMapCells = new NativeArray<WindMapCell>(map.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            }
+
+            // WindSystem normally supplies fresh cells. Reuse an original if our previous write is still there.
+            math.sincos(angle, out float sine, out float cosine);
+            var job = new ScaleWindJob
+            {
+                Map = map, Cells = m_WindMapCells, HasPrevious = map.Equals(m_WrittenWindMap), Compress = compress,
+                Strength = Strength, Cosine = cosine, Sine = sine
+            };
+            m_WindMapJob = job.Schedule(JobHandle.CombineDependencies(accesses, m_WindMapJob));
+            m_WrittenWindMap = map;
+            m_WindMapNeedsResume = false;
+            m_Wind.AddWriter(m_WindMapJob);
+        }
+
+        private bool RestoreWindMap()
+        {
+            if (!m_WrittenWindMap.IsCreated)
+                return false;
+
+            var map = m_Wind.GetMap(readOnly: false, out var accesses);
+            JobHandle.CombineDependencies(accesses, m_WindMapJob).Complete();
+            if (map.Equals(m_WrittenWindMap))
+            {
+                for (int i = 0; i < map.Length; i++)
+                {
+                    var cell = m_WindMapCells[i];
+                    if (SameWind(map[i], cell.Written))
+                        map[i] = cell.Original;
+                }
+            }
+            m_WrittenWindMap = default;
+            return true;
+        }
+
+        private void DisposeWindMapCells()
+        {
+            m_WrittenWindMap = default;
+            m_WindMapJob.Complete();
+            if (m_WindMapCells.IsCreated)
+                m_WindMapCells.Dispose();
+        }
+
+        internal bool RefreshWindMap(Settings settings, bool whilePaused = false)
+        {
+            if (!m_Loaded || SaveInProgress || (!whilePaused && !m_WindMapNeedsResume && m_LastWeather.HasValue))
+                return false;
+
+            if (!m_LastWeather.HasValue || m_WindSettings != WindSettings(settings))
+            {
+                uint frame = m_Simulation.frameIndex;
+                CheckTimeline(frame);
+                if (!TryUpdateWind(settings, frame))
+                    return false;
+                RefreshSolarPenalty(settings);
+                return true;
+            }
+
+            if (!m_WindMapNeedsResume)
+                return false;
+            var map = m_Wind.GetMap(readOnly: true, out _);
+            if (!map.IsCreated || map.Length == 0)
+                return false;
+
+            ApplyWindMap(m_LastWeather.Value.Sample.Angle, settings.DynamicWind);
+            return true;
         }
 
         private void NotifyFront()
@@ -273,16 +445,17 @@ namespace DynamicWindSolar.Systems
 
         private void LogFrontEnd(double day)
         {
-            if (m_LoggedFrontSlot is uint slot)
-                Mod.Log.Info(FormattableString.Invariant($"Weather front ended on day {day:R}. Slot={slot}."));
+            uint? loggedSlot = m_LoggedFrontSlot;
             m_LoggedFrontSlot = null;
+            if (loggedSlot is uint slot)
+                Mod.Log.Info(FormattableString.Invariant($"Weather front ended on day {day:R}. Slot={slot}."));
         }
 
         private void EndFront(double day)
         {
-            LogFrontEnd(day);
             FrontActive = false;
             m_CloudIncrease = 0f;
+            LogFrontEnd(day);
         }
 
         private void TrySetCloudOverride()
@@ -437,11 +610,14 @@ namespace DynamicWindSolar.Systems
 
         private void WriteSolarCloudValue(Settings settings, float natural, float cloudCover)
         {
-            if (!math.isfinite(natural))
-            {
-                m_LastSolarClouds = (natural, natural);
-                return;
-            }
+            float effective = AdjustSolarClouds(settings, cloudCover);
+            WriteCloudValue(natural, effective, effective != cloudCover);
+        }
+
+        private float AdjustSolarClouds(Settings settings, float cloudCover)
+        {
+            if (!math.isfinite(cloudCover))
+                return cloudCover;
 
             float effective = cloudCover;
             if (settings.SeasonalSunshine)
@@ -454,13 +630,13 @@ namespace DynamicWindSolar.Systems
                 float variation = math.clamp(WeatherModel.Noise(day * PassingCloudNoiseScale, PassingCloudSeed), -1f, 1f);
                 effective = math.saturate(effective + 2f * effective * (1f - effective) * variation);
             }
-            WriteCloudValue(natural, effective, effective != cloudCover);
+            return effective;
         }
 
         private void WriteCloudValue(float natural, float effective, bool solarAdjustment)
         {
             m_LastSolarClouds = (natural, effective);
-            if (effective == natural)
+            if (!math.isfinite(natural) || effective == natural)
                 return;
 
             // PowerPlantAISystem reads the cached cloud value directly.
@@ -559,28 +735,33 @@ namespace DynamicWindSolar.Systems
 
         internal void ApplySettings(Settings settings)
         {
-            ReleaseSolarCloudValue();
+            var cleanup = new Cleanup();
+            if (settings == null)
+            {
+                m_WindMapNeedsResume = false;
+                cleanup.Run("wind map", () => RestoreWindMap());
+                cleanup.Run("wind map cells", DisposeWindMapCells);
+            }
+            ReleaseSolarCloudValue(cleanup);
             m_LastSolarClouds = null;
             if (settings?.WeatherFronts != true)
             {
-                ReleaseFrontCloudOverride();
-                EndFront(m_Simulation.frameIndex / (double)FramesPerDay);
+                ReleaseFrontCloudOverride(cleanup);
+                cleanup.Run("active weather front", () => EndFront(m_Simulation.frameIndex / (double)FramesPerDay));
             }
             if (settings?.EnhancedSolarLoss != true)
-            {
-                try
-                {
-                    RestoreSolarPenalty();
-                }
-                catch (Exception e)
-                {
-                    DisableSolar(e);
-                }
-            }
+                cleanup.Run("solar penalty", RestoreSolarPenalty, DisableSolar);
+            cleanup.Report("Weather settings");
         }
 
-        internal void ReleaseSolarCloudValue()
+        internal void ReleaseSolarCloudValue(Cleanup cleanup = null)
         {
+            if (cleanup != null)
+            {
+                cleanup.Run("cached cloud value", ReleaseCloudValue, m_SolarCloudsWritten ? DisableSolar : DisableFrontClouds);
+                return;
+            }
+
             try
             {
                 ReleaseCloudValue();
@@ -594,8 +775,14 @@ namespace DynamicWindSolar.Systems
             }
         }
 
-        private void ReleaseFrontCloudOverride()
+        private void ReleaseFrontCloudOverride(Cleanup cleanup = null)
         {
+            if (cleanup != null)
+            {
+                cleanup.Run("front cloud override", ReleaseCloudOverride, DisableFrontClouds);
+                return;
+            }
+
             try
             {
                 ReleaseCloudOverride();
@@ -608,56 +795,32 @@ namespace DynamicWindSolar.Systems
 
         private void DisableFrontClouds(Exception exception)
         {
-            bool first = FeatureFailures.Record(Feature.FrontClouds, exception);
+            var cleanup = new Cleanup();
+            cleanup.Record("front clouds", exception, error => ReportCloudFailure(Feature.FrontClouds, error));
             if (!m_SolarCloudsWritten && m_CloudValueWriteFrame.HasValue)
             {
                 m_LastSolarClouds = null;
-                try
-                {
-                    ReleaseCloudValue();
-                }
-                catch (Exception e)
-                {
-                    FeatureFailures.Record(Feature.FrontClouds, e);
-                }
+                cleanup.Run("cached cloud value", ReleaseCloudValue, error => ReportCloudFailure(Feature.FrontClouds, error));
             }
-            try
-            {
-                ReleaseCloudOverride();
-            }
-            catch (Exception e)
-            {
-                FeatureFailures.Record(Feature.FrontClouds, e);
-            }
-            if (first)
-                FeatureFailures.Notify(Feature.FrontClouds);
+            cleanup.Run("front cloud override", ReleaseCloudOverride, error => ReportCloudFailure(Feature.FrontClouds, error));
+            cleanup.Report("Disabling weather front clouds");
         }
 
         private void DisableSolar(Exception exception)
         {
-            bool first = FeatureFailures.Record(Feature.Solar, exception);
+            var cleanup = new Cleanup();
+            cleanup.Record("solar cloud effects", exception, error => ReportCloudFailure(Feature.Solar, error));
             m_LastSolarClouds = null;
             if (m_SolarCloudsWritten)
-            {
-                try
-                {
-                    ReleaseCloudValue();
-                }
-                catch (Exception e)
-                {
-                    FeatureFailures.Record(Feature.Solar, e);
-                }
-            }
-            try
-            {
-                RestoreSolarPenalty();
-            }
-            catch (Exception e)
-            {
-                FeatureFailures.Record(Feature.Solar, e);
-            }
-            if (first)
-                FeatureFailures.Notify(Feature.Solar);
+                cleanup.Run("cached cloud value", ReleaseCloudValue, error => ReportCloudFailure(Feature.Solar, error));
+            cleanup.Run("solar penalty", RestoreSolarPenalty, error => ReportCloudFailure(Feature.Solar, error));
+            cleanup.Report("Disabling solar cloud effects");
+        }
+
+        private static void ReportCloudFailure(Feature feature, Exception error)
+        {
+            if (FeatureFailures.Record(feature, error))
+                FeatureFailures.Notify(feature);
         }
 
         internal void WriteReport(TextWriter report)
@@ -705,16 +868,14 @@ namespace DynamicWindSolar.Systems
 
         public void PreSerialize(Context context)
         {
-            try
-            {
-                ReleaseSolarCloudValue();
-                ReleaseFrontCloudOverride();
-                RetrySolarPenaltyCleanup();
-            }
-            catch (Exception e)
-            {
-                Mod.Log.WarnSaveFailure(ref m_ReportedCloudSaveFailure, "Could not finish cloud cleanup before saving", e);
-            }
+            var cleanup = new Cleanup();
+            cleanup.Run("wind map", () => m_WindMapNeedsResume |= RestoreWindMap());
+            ReleaseSolarCloudValue(cleanup);
+            ReleaseFrontCloudOverride(cleanup);
+            m_HazardCloudValue = null;
+            if (m_SolarPenaltyCleanupPending)
+                cleanup.Run("solar penalty", RestoreSolarPenalty, error => ReportCloudFailure(Feature.Solar, error));
+            cleanup.Report("Weather save cleanup");
         }
 
         internal static NativeArray<Wind> ReadWindMap(WindSystem system)
@@ -724,30 +885,69 @@ namespace DynamicWindSolar.Systems
             return map;
         }
 
-        internal static float MeasureWind(float3 position, NativeArray<Wind> map)
+        internal static float MeasureWind(float3 position, NativeArray<Wind> map) => math.length(MeasureWindVector(position, map));
+
+        internal static float2 MeasureWindVector(float3 position, NativeArray<Wind> map)
         {
             if (!map.IsCreated || map.Length == 0 || !math.all(math.isfinite(position)))
-                return float.NaN;
+                return new float2(float.NaN);
 
-            return math.length(WindSystem.GetWind(position, map).m_Wind);
+            return WindSystem.GetWind(position, map).m_Wind;
         }
 
-        internal static float ToKilometresPerHour(float wind) => wind * (45f / 0.40f);
+        internal static float ToKilometresPerHour(float wind) => wind * (45f / ReferenceMapWind);
     }
 
-    public partial class SolarCloudRestoreSystem : GameSystemBase
+    public partial class SolarCloudApplySystem : GameSystemBase
     {
         private WindSystemExtension m_Weather;
+        private TurbineSystem m_Turbines;
+        private PowerPlantAISystem m_PowerPlants;
 
         protected override void OnCreate()
         {
             base.OnCreate();
             m_Weather = World.GetOrCreateSystemManaged<WindSystemExtension>();
+            m_Turbines = World.GetOrCreateSystemManaged<TurbineSystem>();
+            m_PowerPlants = World.GetOrCreateSystemManaged<PowerPlantAISystem>();
         }
 
-        public override int GetUpdateInterval(SystemUpdatePhase phase) => TurbineSystem.UpdateInterval;
+        public override int GetUpdateInterval(SystemUpdatePhase phase) => m_PowerPlants.GetUpdateInterval(phase);
 
-        protected override void OnUpdate() => m_Weather.ReleaseSolarCloudValue();
+        public override int GetUpdateOffset(SystemUpdatePhase phase) => m_PowerPlants.GetUpdateOffset(phase);
+
+        protected override void OnUpdate()
+        {
+            var settings = Mod.Options;
+            if (settings == null || m_Weather.SaveInProgress)
+                return;
+            m_Weather.RefreshWindMap(settings);
+            m_Weather.ApplySolarClouds(settings);
+            m_Turbines.RefreshMixedOutput();
+        }
+    }
+
+    public partial class SolarCloudRestoreSystem : GameSystemBase
+    {
+        private WindSystemExtension m_Weather;
+        private PowerPlantAISystem m_PowerPlants;
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            m_Weather = World.GetOrCreateSystemManaged<WindSystemExtension>();
+            m_PowerPlants = World.GetOrCreateSystemManaged<PowerPlantAISystem>();
+        }
+
+        public override int GetUpdateInterval(SystemUpdatePhase phase) => m_PowerPlants.GetUpdateInterval(phase);
+
+        public override int GetUpdateOffset(SystemUpdatePhase phase) => m_PowerPlants.GetUpdateOffset(phase);
+
+        protected override void OnUpdate()
+        {
+            if (!m_Weather.SaveInProgress)
+                m_Weather.ReleaseSolarCloudValue();
+        }
     }
 
     public partial class HazardCloudSuspendSystem : GameSystemBase
@@ -766,7 +966,11 @@ namespace DynamicWindSolar.Systems
 
         public override int GetUpdateOffset(SystemUpdatePhase phase) => m_Hazards.GetUpdateOffset(phase);
 
-        protected override void OnUpdate() => m_Weather.SuspendCloudsForHazards();
+        protected override void OnUpdate()
+        {
+            if (!m_Weather.SaveInProgress)
+                m_Weather.SuspendCloudsForHazards();
+        }
     }
 
     public partial class HazardCloudRestoreSystem : GameSystemBase
@@ -782,6 +986,10 @@ namespace DynamicWindSolar.Systems
         // Retry on the next simulation tick if an exception interrupts the current tick.
         public override int GetUpdateInterval(SystemUpdatePhase phase) => 1;
 
-        protected override void OnUpdate() => m_Weather.RestoreCloudsAfterHazards();
+        protected override void OnUpdate()
+        {
+            if (!m_Weather.SaveInProgress)
+                m_Weather.RestoreCloudsAfterHazards();
+        }
     }
 }

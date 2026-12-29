@@ -1,10 +1,12 @@
 using System;
 using Game.Buildings;
 using Game.City;
+using Game.Common;
 using Game.Companies;
 using Game.Economy;
 using Game.Prefabs;
 using Game.Simulation;
+using Game.Tools;
 using Unity.Entities;
 
 namespace DynamicWindSolar.Systems
@@ -39,11 +41,20 @@ namespace DynamicWindSolar.Systems
             m_Economy = economy;
         }
 
-        internal (double Base, double Charged, double Wages) Read(Entity plant, Entity prefab)
+        internal static bool TryGetPlantService(EntityManager entities, Entity plant, out Entity prefab, out Entity service)
         {
-            Entity service = m_Entities.GetComponentData<ServiceObjectData>(prefab).m_Service;
-            if (!m_Entities.Exists(service))
-                throw new InvalidOperationException("Renewable plant service is unavailable.");
+            prefab = service = Entity.Null;
+            if (!entities.HasComponent<PrefabRef>(plant) || entities.HasComponent<Deleted>(plant) || entities.HasComponent<Temp>(plant))
+                return false;
+            prefab = entities.GetComponentData<PrefabRef>(plant).m_Prefab;
+            if (!entities.HasComponent<ServiceObjectData>(prefab))
+                return false;
+            service = entities.GetComponentData<ServiceObjectData>(prefab).m_Service;
+            return entities.Exists(service);
+        }
+
+        internal (double Base, double Charged, double Wages) Read(Entity plant, Entity prefab, Entity service)
+        {
             float budget = m_Budget.GetServiceBudget(service) / 100f;
             bool inactive = m_Entities.HasComponent<Building>(plant) &&
                 BuildingUtils.CheckOption(m_Entities.GetComponentData<Building>(plant), BuildingOption.Inactive);
@@ -54,7 +65,11 @@ namespace DynamicWindSolar.Systems
                 foreach (var installed in m_Entities.GetBuffer<InstalledUpgrade>(plant, true))
                 {
                     Entity upgrade = installed.m_Upgrade;
+                    if (!m_Entities.HasComponent<PrefabRef>(upgrade) || m_Entities.HasComponent<Deleted>(upgrade))
+                        continue;
                     Entity upgradePrefab = m_Entities.GetComponentData<PrefabRef>(upgrade).m_Prefab;
+                    if (!m_Entities.Exists(upgradePrefab))
+                        continue;
                     bool disabled = inactive || BuildingUtils.CheckOption(installed, BuildingOption.Inactive);
                     var (upgradeBase, upgradeCharged, upgradeWages) = ReadPart(upgrade, upgradePrefab, budget, disabled);
                     baseCost += upgradeBase;
@@ -89,7 +104,7 @@ namespace DynamicWindSolar.Systems
             }
 
             double wages = m_Employees.HasBuffer(entity)
-                ? CityServiceUpkeepSystem.GetUpkeepOfEmployeeWage(m_Employees, entity, m_Economy, inactive) : 0;
+                ? CityServiceUpkeepSystem.GetUpkeepOfEmployeeWage(m_Employees, entity, m_Economy, inactive) * (double)budget * (inactive ? 0.1 : 1) : 0;
             if (double.IsNaN(baseCost) || double.IsInfinity(baseCost) || double.IsNaN(charged) || double.IsInfinity(charged))
                 throw new InvalidOperationException("Non-finite renewable upkeep.");
             return (baseCost, charged, wages);

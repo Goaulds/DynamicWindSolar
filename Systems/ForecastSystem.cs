@@ -48,7 +48,7 @@ namespace DynamicWindSolar.Systems
         private const int MaxAlerts = 4;
 
         [Flags]
-        private enum TurbineStatus { Running = 1, Throttled = 2, Stopped = 4 }
+        private enum TurbineStatus { Running = 1, Throttled = 2, Stopped = 4, Unavailable = 8 }
         private enum AlertKind { Front, Storm, LowWind, LowSolar }
 
         private sealed class Model
@@ -61,6 +61,10 @@ namespace DynamicWindSolar.Systems
             public double Now;
             public double SiteWind;
             public int MeasuredSites;
+            public float LowestSiteWind;
+            public float HighestSiteWind;
+            public double SampleSiteWind;
+            public int SampleMeasuredSites;
             public float Lowest;
             public float Highest;
             public TurbineStatus Status;
@@ -74,6 +78,8 @@ namespace DynamicWindSolar.Systems
                 Rated = Now = 0;
                 SiteWind = 0;
                 MeasuredSites = 0;
+                LowestSiteWind = float.PositiveInfinity;
+                HighestSiteWind = float.NegativeInfinity;
                 Lowest = float.PositiveInfinity;
                 Highest = float.NegativeInfinity;
                 Status = 0;
@@ -87,6 +93,8 @@ namespace DynamicWindSolar.Systems
             public Model Model;
             public float BaseWind;
             public float RatedWind;
+            public float Difference;
+            public float Deficit;
             public float CutOut;
             public float RestartWind;
             public int RatedPower;
@@ -100,6 +108,7 @@ namespace DynamicWindSolar.Systems
         private struct PowerSample
         {
             public WeatherModel.Sample Weather;
+            public WindForecastStep WindStep;
             public float Clouds;
             public double Wind;
             public double Solar;
@@ -202,6 +211,9 @@ namespace DynamicWindSolar.Systems
         private readonly List<Model> m_Models = new List<Model>();
         private readonly List<(Entity Prefab, float Height)> m_TurbineHeights = new List<(Entity, float)>();
         private readonly List<Turbine> m_Turbines = new List<Turbine>();
+        private readonly WindFarm m_PredictedFarm = new WindFarm();
+        private float[] m_PredictedWakeActivity = Array.Empty<float>();
+        private bool m_PredictShadow;
         private readonly List<(Entity Plant, Entity Prefab, double Output)> m_MoneyPlants =
             new List<(Entity, Entity, double)>();
 #if TESTCONTROL
@@ -245,6 +257,7 @@ namespace DynamicWindSolar.Systems
         private float m_CloudPenalty;
         private bool m_FrontClouds;
         private float? m_ForeignCloudOverride;
+        private bool m_MixedOutputFailed;
         private bool m_SeasonalSunshine;
         private float m_WindStrength;
         private float m_LowWindStrength;
@@ -293,11 +306,15 @@ namespace DynamicWindSolar.Systems
             AddUpdateBinding(new GetterValueBinding<double>(Group, "upkeepSaving", () => ReadSelectedUpkeep(selection.selectedEntity)));
             AddBinding(m_Notice = new ValueBinding<string>(Group, "notice", string.Empty));
             AddBinding(new TriggerBinding(Group, "dismissNotice", () => m_NoticeEnd = 0));
+            BindWindShadowNotice();
         }
 
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
+            CloseWindShadowNotice();
+            m_WindShadowNoticePending = m_WindShadowNoticeFailed = false;
             m_Loaded = false;
+            m_PlacementReady = m_PlacementRequested = false;
             m_NextUpkeepRefresh = 0;
             m_LastRefresh = null;
             m_MapWindVersion = null;
@@ -305,6 +322,7 @@ namespace DynamicWindSolar.Systems
             m_KnownModels.Clear();
             m_Models.Clear();
             m_TurbineHeights.Clear();
+            m_PredictedFarm.Clear();
             m_Turbines.Clear();
             m_MoneyPlants.Clear();
             m_PendingRestarts.Clear();
@@ -336,14 +354,24 @@ namespace DynamicWindSolar.Systems
                 Mod.Log.Info("City loaded.");
 #if TESTCONTROL
                 m_UpkeepLog.Schedule(Mod.Options.RunningCosts);
+                m_TurbineSystem.ScheduleWindSummary(Mod.Options, loaded: true);
+                try
+                {
+                    m_TurbineSystem.LogRotorGeometry(Mod.Options);
+                }
+                catch (Exception e)
+                {
+                    Mod.Log.Error($"Wind rotor geometry check failed. {e}");
+                }
 #endif
-                m_TurbineSystem.ApplyLoadedStormProtection(Mod.Options);
+                QueueWindShadowNotice(purpose);
             }
         }
 
         internal void ResetWeatherHistory(bool rollback)
         {
             m_LastRefresh = null;
+            m_PlacementReady = false;
             m_DeliveredForecasts.RemoveAll(notice => rollback || notice.FrontSlot.HasValue || notice.Episode?.FrontSlot != null);
             m_StormEpisodes.RemoveAll(episode => rollback || episode.FrontSlot.HasValue);
             m_PublishedFronts.Clear();
@@ -392,12 +420,17 @@ namespace DynamicWindSolar.Systems
 
         internal void ApplySettings(Settings settings)
         {
+            PlacementSettingsVersion++;
             m_NextUpkeepRefresh = 0;
 #if TESTCONTROL
             if (m_Loaded)
+            {
                 m_UpkeepLog.ModeChanged(settings.RunningCosts);
+                m_TurbineSystem.ScheduleWindSummary(settings);
+            }
 #endif
             m_LastRefresh = null;
+            m_PlacementReady = false;
             m_Restarts.Clear();
             if (FeatureFailures.NoticeUnavailable)
                 return;
@@ -512,20 +545,45 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
-            if (m_UpdateSystem.currentPhase != SystemUpdatePhase.UIUpdate)
+            if (m_UpdateSystem.currentPhase != SystemUpdatePhase.UIUpdate || m_Costs.SaveInProgress)
                 return;
-            m_TurbineSystem.RestoreStormLimitsAfterSave();
-            base.OnUpdate();
+            Mod.ApplyPendingSettings();
+            m_TurbineSystem.RestoreOutputFactorsAfterSave();
             var settings = Mod.Options;
-            if (!m_Loaded || settings == null)
+            if (!m_Loaded || settings == null || Game.SceneFlow.GameManager.instance.isGameLoading)
+            {
+                base.OnUpdate();
                 return;
+            }
+
+            m_Weather.CheckTimeline(m_Simulation.frameIndex);
+            bool turbinesRefreshed = m_TurbineSystem.UpdateWhilePaused(settings);
+            bool turbinesReady = m_TurbineSystem.WindReady;
+            if (turbinesReady && m_Costs.RefreshAfterLoadOrSave())
+            {
+                m_NextUpkeepRefresh = 0;
+                m_LastRefresh = null;
+            }
+            if (turbinesRefreshed || !turbinesReady)
+            {
+                m_LastRefresh = null;
+                m_PlacementReady = false;
+            }
+            base.OnUpdate();
 
 #if TESTCONTROL
-            m_UpkeepLog.Poll(ReadBudgetCheck);
+            if (turbinesReady)
+                m_UpkeepLog.Poll(ReadBudgetCheck);
 #endif
-            m_Weather.CheckTimeline(m_Simulation.frameIndex);
-            m_TurbineSystem.UpdateWhilePaused(settings);
-            if (!FeatureFailures.Disabled(Feature.Forecast))
+            UpdateWindShadowNotice(settings);
+#if TESTCONTROL
+            if (turbinesReady)
+            {
+                m_TurbineSystem.PollWindSummary();
+                m_TurbineSystem.PollStormBatteryLog();
+            }
+#endif
+            if (turbinesReady && !FeatureFailures.Disabled(Feature.Forecast))
             {
                 try
                 {
@@ -551,39 +609,22 @@ namespace DynamicWindSolar.Systems
 
         private void DisableForecast(Exception exception, bool noticeFailed = false)
         {
-            bool first = FeatureFailures.Record(Feature.Forecast, exception, noticeFailed);
+            m_PlacementReady = false;
+            bool first = !FeatureFailures.Disabled(Feature.Forecast);
+            var cleanup = new Cleanup();
+            cleanup.Record("forecast", exception, error => FeatureFailures.Record(Feature.Forecast, error, noticeFailed));
             m_Alerts.Clear();
             m_Restarts.Clear();
             m_Notices.RemoveAll(notice => notice.IsForecast);
-            try
-            {
-                m_Forecast.Update(EmptyForecast);
-            }
-            catch (Exception e)
-            {
-                FeatureFailures.Record(Feature.Forecast, e);
-            }
-            try
-            {
-                m_PanelOpen.Update(false);
-            }
-            catch (Exception e)
-            {
-                FeatureFailures.Record(Feature.Forecast, e);
-            }
+            cleanup.Run("forecast data", () => m_Forecast.Update(EmptyForecast), error => FeatureFailures.Record(Feature.Forecast, error));
+            cleanup.Run("forecast panel", () => m_PanelOpen.Update(false), error => FeatureFailures.Record(Feature.Forecast, error));
             if (noticeFailed || m_ActiveNotice?.IsForecast == true)
             {
                 if (noticeFailed)
                     m_Notices.Clear();
-                try
-                {
-                    ClearActiveNotice();
-                }
-                catch (Exception e)
-                {
-                    FeatureFailures.Record(Feature.Forecast, e, noticeFailed: true);
-                }
+                cleanup.Run("forecast notice", ClearActiveNotice, error => FeatureFailures.Record(Feature.Forecast, error, noticeFailed: true));
             }
+            cleanup.Report("Disabling forecast");
             if (first && !FeatureFailures.NoticeUnavailable)
             {
                 FeatureFailures.Notify(Feature.Forecast);
@@ -594,19 +635,23 @@ namespace DynamicWindSolar.Systems
         {
             // The HUD remains visible when closed, so its badge still needs the short forecast.
             bool open = m_PanelOpen.value;
-            if (!open && m_Forecast.observerCount == 0 && !settings.ForecastNotifications && !m_TurbineSystem.HasStormLimits)
+            bool placement = settings.ShowWindShadowWhenPlacing && m_PlacementRequested;
+            m_PlacementRequested = false;
+            if (!open && !placement && m_Forecast.observerCount == 0 && !settings.ForecastNotifications && !m_TurbineSystem.HasStormLimits)
                 return;
 
             uint frame = m_Simulation.frameIndex;
             double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
             bool fixedDaylight = !m_Planet.overrideTime && SharedSettings.instance?.gameplay?.dayNightVisual == false;
             float? foreignCloudOverride = m_Weather.ForeignCloudOverride;
+            bool mixedOutputFailed = m_TurbineSystem.MixedOutputFailed;
             string locale = open ? Game.SceneFlow.GameManager.instance.localizationManager.activeLocaleId : m_ModelLocale;
             bool localeChanged = locale != m_ModelLocale;
             double clock = m_Time.normalizedTime;
             if (!math.isfinite(clock))
             {
                 m_LastRefresh = null;
+                m_PlacementReady = false;
                 m_Alerts.Clear();
                 m_Restarts.Clear();
                 RefreshForecastNotices(settings);
@@ -616,9 +661,10 @@ namespace DynamicWindSolar.Systems
             clock = math.frac(clock);
             double day = frame / (double)WindSystemExtension.FramesPerDay;
             long runIndex = ForecastRun.IndexAt(day, clock);
-            if (!m_RefreshOnOpen && !localeChanged && fixedDaylight == m_FixedDaylight &&
+            if (!m_RefreshOnOpen && (!placement || m_PlacementReady) && !localeChanged && fixedDaylight == m_FixedDaylight &&
                 runIndex == m_Run.Index && day < m_NextFrontStart &&
-                Nullable.Equals(foreignCloudOverride, m_ForeignCloudOverride) && m_LastRefresh.HasValue &&
+                Nullable.Equals(foreignCloudOverride, m_ForeignCloudOverride) && mixedOutputFailed == m_MixedOutputFailed &&
+                m_LastRefresh.HasValue &&
                 (open ? frame == m_LastRefresh.Value || now < m_NextOpenRefresh : frame - m_LastRefresh.Value < ClosedRefreshFrames))
                 return;
 
@@ -638,21 +684,24 @@ namespace DynamicWindSolar.Systems
             m_Run = new ForecastRun(runIndex, day, clock, m_Weather.FrontSeed, settings.ForecastUncertainty);
             m_FixedDaylight = fixedDaylight;
             m_ForeignCloudOverride = foreignCloudOverride;
+            m_MixedOutputFailed = mixedOutputFailed;
             if (localeChanged)
             {
                 m_ModelLocale = locale;
                 m_KnownModels.Clear();
             }
             long start = Stopwatch.GetTimestamp();
-            Refresh(settings, open);
+            Refresh(settings, open, settings.ShowWindShadowWhenPlacing && (open || placement));
 
             // The open panel follows the city every second. In very large cities it slows down to keep its cost negligible.
             double seconds = (Stopwatch.GetTimestamp() - start) / (double)Stopwatch.Frequency;
             m_NextOpenRefresh = now + math.clamp(seconds / MaxRefreshLoad, OpenRefreshSeconds, 5);
         }
 
-        private void Refresh(Settings settings, bool open)
+        private void Refresh(Settings settings, bool open, bool placement)
         {
+            m_PlacementReady = false;
+            m_PlacementSampleCount = 0;
             m_ClimateDate = m_Weather.ClimateDate;
             m_DaysPerYear = m_Time.daysPerYear;
             m_SeasonalClimate = m_Weather.ReadSeasonalClimate();
@@ -677,7 +726,7 @@ namespace DynamicWindSolar.Systems
             m_RefinedWeather.Clear();
             m_FirstChartHour = (int)Math.Floor(m_Clock * 24) + 1;
             double horizon = m_Day + (open ? 1 : BadgeLead);
-            ScanAlerts(settings, horizon, open);
+            ScanAlerts(settings, horizon, open, placement);
             bool badge = false;
             m_NextFrontStart = double.PositiveInfinity;
             for (int i = 0; i < m_Alerts.Count; i++)
@@ -696,6 +745,9 @@ namespace DynamicWindSolar.Systems
                 Publish(settings, map, badge);
             else
                 PublishEmpty(badge, m_FixedDaylight);
+            m_PlacementReady = placement && m_PlacementSampleCount > 0;
+            if (m_PlacementReady)
+                m_PlacementVersion++;
         }
 
         private void PublishEmpty(bool badge, bool fixedDaylight)
@@ -736,12 +788,17 @@ namespace DynamicWindSolar.Systems
             EntityManager.CompleteDependencyBeforeRO<InstalledUpgrade>();
             EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
             EntityManager.CompleteDependencyBeforeRO<SolarPoweredData>();
-            if (open)
+            bool local = m_TurbineSystem.LocalWindEnabled(settings);
+            m_PredictShadow = local && settings.WindShadow;
+            var terrain = m_PredictShadow ? m_TurbineSystem.ReadWakeTerrain() : default;
+            if (open || m_PredictShadow)
                 EntityManager.CompleteDependencyBeforeRO<ObjectGeometryData>();
+            m_PredictedFarm.Begin();
             EntityManager.CompleteDependencyBeforeRO<Transform>();
 
             bool stormProtection = settings.StormControl && !FeatureFailures.Disabled(Feature.Storm);
             float cutOutMultiplier = stormProtection ? TurbineSystem.CutOutMultiplier(settings) : 0f;
+            float solarFraction = open ? m_Weather.CurrentSolarFraction() : 0f;
             using var producers = m_Producers.ToEntityArray(Allocator.Temp);
             foreach (var entity in producers)
             {
@@ -758,17 +815,18 @@ namespace DynamicWindSolar.Systems
                 bool inactive = EntityManager.HasComponent<Building>(entity) &&
                     BuildingUtils.CheckOption(EntityManager.GetComponentData<Building>(entity), BuildingOption.Inactive);
                 float efficiency = ReadEfficiency(EntityManager, entity, inactive, m_TurbineSystem);
-                float measuredWind = ratedWind > 0 && (open || efficiency != 0f) && EntityManager.HasComponent<Transform>(entity)
-                    ? WindSystemExtension.MeasureWind(EntityManager.GetComponentData<Transform>(entity).m_Position, map)
-                    : float.NaN;
+                float3 position = ratedWind > 0 && EntityManager.HasComponent<Transform>(entity)
+                    ? EntityManager.GetComponentData<Transform>(entity).m_Position : new float3(float.NaN);
+                float2 siteWind = WindSystemExtension.MeasureWindVector(position, map);
+                float measuredWind = math.length(siteWind);
+                var localWind = m_TurbineSystem.GetLocalWind(entity, measuredWind);
                 double windNow = 0;
                 if (open)
                 {
                     var producer = EntityManager.GetComponentData<ElectricityProducer>(entity);
-                    float fraction = efficiency == 0f || storm.Factor == 0f || ratedWind == 0 || ratedSolar == 0
-                        ? 0f : TurbineSystem.WindFraction(measuredWind, windData.m_MaximumWind);
-                    var (wind, solar) = CurrentOutput(producer, ratedWind, ratedSolar, fraction, efficiency, storm.Factor, m_CurrentSun);
-                    m_MoneyPlants.Add((entity, prefab, wind + solar));
+                    var (wind, solar, _, chargeable) = m_TurbineSystem.ReadCurrentOutput(entity, producer, ratedWind, ratedSolar,
+                        localWind.Fraction(windData.m_MaximumWind), efficiency, storm, m_CurrentSun, solarFraction);
+                    m_MoneyPlants.Add((entity, prefab, chargeable));
                     windNow = wind;
                     if (math.isfinite(wind))
                         m_NowWind += wind;
@@ -790,16 +848,23 @@ namespace DynamicWindSolar.Systems
                         model.Now += windNow;
                         if (math.isfinite(measuredWind))
                         {
-                            model.SiteWind += measuredWind;
+                            model.SiteWind += localWind.StormWind;
                             model.MeasuredSites++;
                         }
-                        model.Status |= efficiency == 0f || storm.Stopped ? TurbineStatus.Stopped :
+                        model.Status |= storm.Stopped ? TurbineStatus.Stopped : efficiency == 0f ? TurbineStatus.Unavailable :
                             storm.Factor < 1f ? TurbineStatus.Throttled : TurbineStatus.Running;
                     }
                     float baseWind = math.isfinite(measuredWind) && measuredWind >= 0f
                         ? measuredWind / m_WindStrength : float.NaN;
-                    float cutOut = cutOutMultiplier > 0f && !inactive && EntityManager.HasComponent<WindPoweredData>(prefab)
+                    bool baseTurbine = EntityManager.HasComponent<WindPoweredData>(prefab);
+                    float cutOut = cutOutMultiplier > 0f && !inactive && baseTurbine
                         ? EntityManager.GetComponentData<WindPoweredData>(prefab).m_MaximumWind * cutOutMultiplier : 0f;
+                    if (m_PredictShadow)
+                    {
+                        var dimensions = baseTurbine ? m_TurbineSystem.WakeDimensions(entity, prefab) : (0f, 0f);
+                        var wakePosition = TurbineSystem.AtTerrain(position, ref terrain);
+                        m_PredictedFarm.Add(new WindFarm.Site(entity, wakePosition, dimensions, siteWind, m_Weather.DirectionChange));
+                    }
                     if (!open && storm.Stopped && math.isfinite(baseWind) && cutOut > 0f && math.isfinite(cutOut))
                         m_PendingRestarts.Add(m_Turbines.Count);
                     m_RatedWind += ratedWind;
@@ -809,6 +874,9 @@ namespace DynamicWindSolar.Systems
                         Model = model,
                         BaseWind = baseWind,
                         RatedWind = windData.m_MaximumWind,
+                        Difference = local && baseTurbine && settings.SmallTurbineDifferences
+                            ? TurbineWind.SmallDifference(position) : 1f,
+                        Deficit = m_PredictShadow ? localWind.Deficit : 0f,
                         CutOut = cutOut,
                         RestartWind = TurbineSystem.RestartWind(cutOut),
                         RatedPower = ratedWind,
@@ -823,6 +891,14 @@ namespace DynamicWindSolar.Systems
                 if (ratedSolar > 0 && ratedWind == 0)
                     m_EffectiveSolarCapacity += ratedSolar * (double)efficiency;
             }
+            if (m_PredictShadow)
+            {
+                m_PredictedFarm.Update();
+                if (m_PredictedWakeActivity.Length < m_Turbines.Count)
+                    Array.Resize(ref m_PredictedWakeActivity, m_Turbines.Count);
+            }
+            else
+                m_PredictedFarm.Clear();
         }
 
         // The name from the game's build menu, or a readable asset name for custom turbines without one.
@@ -859,32 +935,6 @@ namespace DynamicWindSolar.Systems
             return model;
         }
 
-        internal static (double Wind, double Solar) CurrentOutput(ElectricityProducer producer, int ratedWind,
-            int ratedSolar, float windFraction, float efficiency, float stormFactor, float sun)
-        {
-            // Available output, like the game's own panel; m_LastProduction only counts power that was actually used.
-            double measured = math.max(0, producer.m_Capacity);
-            if (ratedWind == 0 && ratedSolar > 0)
-                return (0, measured);
-            if (efficiency == 0f || stormFactor == 0f)
-                return (0, 0);
-            if (ratedSolar <= 0)
-                return (measured, 0);
-            if (measured == 0)
-                return (0, 0);
-            if (!math.isfinite(sun))
-                return (double.NaN, double.NaN);
-
-            // The producer reports combined output, updated less often than the wind. Clear-sky solar limits the share that
-            // can come from the panels; the rest is wind.
-            double windCapacity = ratedWind * (double)windFraction * efficiency * stormFactor;
-            if (!math.isfinite(windCapacity))
-                return (double.NaN, double.NaN);
-            double solarLimit = ratedSolar * (double)efficiency * stormFactor * math.saturate(sun);
-            double solar = math.clamp(measured - math.min(windCapacity, ratedWind), 0, solarLimit);
-            return (math.min(measured - solar, ratedWind), solar);
-        }
-
         internal static float ReadCurrentSun(PlanetarySystem planet)
         {
             const float referenceLux = 110000f;
@@ -907,7 +957,7 @@ namespace DynamicWindSolar.Systems
                 if (factor.m_Factor == EfficiencyFactor.WindSpeed || factor.m_Factor == EfficiencyFactor.SunIntensity)
                     continue;
                 float efficiency = factor.m_Factor == EfficiencyFactor.Disabled
-                    ? turbines.OriginalStormFactor(entity, factor.m_Efficiency) : factor.m_Efficiency;
+                    ? turbines.OriginalOutputFactor(entity, factor.m_Efficiency) : factor.m_Efficiency;
                 if (!math.isfinite(efficiency))
                     unknown = true;
                 else if (efficiency <= 0f)
@@ -952,11 +1002,11 @@ namespace DynamicWindSolar.Systems
         private float ReadWindStrength(Settings settings, long windFrame) => windFrame == m_Weather.LastWindFrame
             ? m_WindStrength : ReadForecastWeather(settings, windFrame).Strength;
 
-        private long FindRestartFrame(Settings settings, Turbine turbine, long previousFrame, long upper)
+        private long FindRestartFrame(Settings settings, Turbine turbine, long previousFrame, long upper, float deficit)
         {
             long lower = m_TurbineSystem.WindFrameAtRead(previousFrame);
             float threshold = turbine.RestartWind;
-            float previousWind = turbine.BaseWind * ReadWindStrength(settings, lower);
+            float previousWind = turbine.BaseWind * ReadWindStrength(settings, lower) * (1f - turbine.Deficit);
             if (!math.isfinite(previousWind))
                 return RoundRestartFrame(upper);
             if (previousWind < threshold)
@@ -966,11 +1016,13 @@ namespace DynamicWindSolar.Systems
             }
 
             // The samples bracket a downward crossing. Bisect at simulation-frame precision.
+            long start = lower, end = upper;
             while (upper - lower > 1)
             {
                 long middle = lower + (upper - lower) / 2;
                 float strength = ReadWindStrength(settings, middle);
-                if (turbine.BaseWind * strength < threshold)
+                float shade = math.lerp(turbine.Deficit, deficit, (middle - start) / (float)(end - start));
+                if (turbine.BaseWind * strength * (1f - shade) < threshold)
                     upper = middle;
                 else
                     lower = middle;
@@ -987,16 +1039,15 @@ namespace DynamicWindSolar.Systems
         }
 
         private PowerSample Sample(Settings settings, double day, long frame, bool detail, bool outputRange,
-            long previousFrame)
+            long previousFrame, bool placement = false)
         {
             double offset = day - m_Day;
             var weather = SampleWeather(settings, day, out float cover);
-            var result = new PowerSample { Weather = weather, Clouds = cover };
             bool now = day == m_Day;
             float strength = now ? m_WindStrength : weather.Strength;
             long windFrame = m_TurbineSystem.WindFrameAtRead(frame);
             long readFrame = m_TurbineSystem.WindReadFrame(windFrame);
-            bool futureRead = m_Turbines.Count > 0 && settings.StormControl &&
+            bool futureRead = (m_Turbines.Count > 0 || placement) && settings.StormControl &&
                 !FeatureFailures.Disabled(Feature.Storm) && readFrame > FrameAt(m_Day);
             bool predictRead = futureRead && windFrame != m_Weather.LastWindFrame;
             var stormWeather = predictRead ? ReadForecastWeather(settings, windFrame) : default;
@@ -1013,62 +1064,69 @@ namespace DynamicWindSolar.Systems
                 foreach (var model in m_Models)
                 {
                     if (outputRange)
+                    {
                         model.SampleOutput = 0;
+                        model.SampleSiteWind = 0;
+                        model.SampleMeasuredSites = 0;
+                    }
                     model.SampleStopped = 0;
                 }
             }
-            for (int i = 0; i < m_Turbines.Count; i++)
+            float angle = predictRead ? math.degrees(stormWeather.Angle) : math.degrees(weather.Angle);
+            var windStep = new WindForecastStep(strength, stormStrength, angle, windFrame, readFrame, futureRead);
+            var result = new PowerSample { Weather = weather, Clouds = cover, WindStep = windStep };
+            var geometry = m_PredictShadow && !now ? m_PredictedFarm.Forecast(angle) : null;
+            float shadowStrength = WindFarm.Strength(settings);
+            for (int step = 0; step < m_Turbines.Count; step++)
             {
+                int i = geometry == null ? step : geometry.Order[step];
                 var turbine = m_Turbines[i];
+                float deficit = geometry?.Deficit(i, m_PredictedWakeActivity, shadowStrength) ?? turbine.Deficit;
+                var wind = windStep.Wind(turbine, deficit);
+                if (outputRange && math.isfinite(wind.StormWind))
+                {
+                    turbine.Model.SampleSiteWind += wind.StormWind;
+                    turbine.Model.SampleMeasuredSites++;
+                }
                 if (turbine.Efficiency == 0f)
+                {
+                    if (m_PredictShadow)
+                        m_PredictedWakeActivity[i] = 0f;
                     continue;
+                }
 
-                float stormWind = turbine.BaseWind * stormStrength;
                 float stormFactor = 1f;
                 if (turbine.CutOut > 0f && math.isfinite(turbine.CutOut))
                 {
-                    if (futureRead && math.isfinite(stormWind))
+                    bool wasStopped = turbine.Storm.Stopped;
+                    stormFactor = AdvanceForecastStorm(settings, ref turbine, windStep, previousFrame, deficit, out long? restart);
+                    if (restart.HasValue)
                     {
-                        if (turbine.Storm.Stopped && stormWind < turbine.RestartWind)
+                        if (turbine.Efficiency > 0f)
+                            result.LastRestartFrame = Math.Max(result.LastRestartFrame ?? restart.Value, restart.Value);
+                        if (turbine.AwaitingFirstRestart)
                         {
-                            long restart = turbine.RestartEstimate ?? FindRestartFrame(settings, turbine, previousFrame, windFrame);
-                            turbine.RestartEstimate = restart;
-                            if (restart <= readFrame)
-                            {
-                                turbine.Storm = TurbineSystem.AdvanceStorm(turbine.Storm, stormWind, turbine.CutOut, unchecked((uint)restart));
-                                turbine.RestartEstimate = null;
-                                if (turbine.Efficiency > 0f)
-                                    result.LastRestartFrame = Math.Max(result.LastRestartFrame ?? restart, restart);
-                                if (turbine.AwaitingFirstRestart)
-                                {
-                                    m_Restarts[turbine.Entity] = unchecked((uint)restart);
-                                    turbine.AwaitingFirstRestart = false;
-                                }
-                            }
+                            m_Restarts[turbine.Entity] = unchecked((uint)restart.Value);
+                            turbine.AwaitingFirstRestart = false;
                         }
-                        else
-                            turbine.RestartEstimate = null;
-                        if (!turbine.RestartEstimate.HasValue)
-                        {
-                            bool wasStopped = turbine.Storm.Stopped;
-                            turbine.Storm = TurbineSystem.AdvanceStorm(turbine.Storm, stormWind, turbine.CutOut, unchecked((uint)readFrame));
-                            if (!wasStopped && turbine.Storm.Stopped && turbine.Efficiency > 0f &&
-                                stormWeather.ActiveFront is WeatherModel.Front front &&
-                                turbine.BaseWind * stormWeather.BackgroundStrength < turbine.CutOut)
-                                result.StormFront = front;
-                        }
-                        m_Turbines[i] = turbine;
                     }
-                    stormFactor = !futureRead || math.isfinite(stormWind) ? turbine.Storm.Factor : float.NaN;
-                    if (turbine.Storm.Stopped && stormFactor == 0f && turbine.Efficiency > 0f)
+                    if (!wasStopped && turbine.Storm.Stopped && turbine.Efficiency > 0f &&
+                        stormWeather.ActiveFront is WeatherModel.Front front &&
+                        turbine.BaseWind * stormWeather.BackgroundStrength * (1f - deficit) < turbine.CutOut)
+                        result.StormFront = front;
+                    if (turbine.Storm.Stopped && turbine.Efficiency > 0f)
                     {
                         result.Stopped++;
                         if (detail)
                             turbine.Model.SampleStopped++;
                     }
                 }
-                float generation = stormFactor == 0f ? 0f : turbine.RatedPower *
-                    TurbineSystem.WindFraction(turbine.BaseWind * strength, turbine.RatedWind) * stormFactor * turbine.Efficiency;
+                if (m_PredictShadow)
+                    m_PredictedWakeActivity[i] = turbine.BaseWind > 0f && turbine.RatedWind > 0f
+                        ? TurbineSystem.WakeActivity(turbine.Storm) : 0f;
+                turbine.Deficit = deficit;
+                m_Turbines[i] = turbine;
+                float generation = WindGeneration(turbine, wind.Fraction(turbine.RatedWind), stormFactor);
                 if (math.isfinite(generation))
                     result.Wind += generation;
                 else
@@ -1076,7 +1134,12 @@ namespace DynamicWindSolar.Systems
                 if (outputRange)
                     turbine.Model.SampleOutput += generation;
                 if (turbine.RatedSolar > 0)
-                    AddSolar(ref result, turbine.RatedSolar, turbine.Efficiency, sun, cloudFactor, stormFactor);
+                {
+                    // Ordinary efficiency applies to both sources on a mixed plant.
+                    float solarFactor = m_MixedOutputFailed ? stormFactor * wind.OutputFactor(turbine.RatedWind) : 1f;
+                    if (solarFactor != 0f)
+                        AddSolar(ref result, turbine.RatedSolar * (double)turbine.Efficiency * solarFactor, sun, cloudFactor);
+                }
             }
 
             if (m_EffectiveSolarCapacity != 0)
@@ -1084,13 +1147,38 @@ namespace DynamicWindSolar.Systems
             return result;
         }
 
-        private static void AddSolar(ref PowerSample sample, long rated, float efficiency, float sun,
-            float cloudFactor, float stormFactor)
-        {
-            if (efficiency == 0f || stormFactor == 0f)
-                return;
+        private static float WindGeneration(Turbine turbine, float windFraction, float stormFactor) =>
+            stormFactor == 0f ? 0f : turbine.RatedPower * windFraction * stormFactor * turbine.Efficiency;
 
-            AddSolar(ref sample, rated * (double)efficiency * stormFactor, sun, cloudFactor);
+        private float AdvanceForecastStorm(Settings settings, ref Turbine turbine, WindForecastStep step,
+            long previousFrame, float deficit, out long? restarted, float? previousStormStrength = null)
+        {
+            restarted = null;
+            if (turbine.CutOut <= 0f || !math.isfinite(turbine.CutOut))
+                return 1f;
+            if (!step.FutureRead)
+                return turbine.Storm.Factor;
+            float wind = turbine.BaseWind * step.StormStrength * (1f - deficit);
+            if (!math.isfinite(wind))
+                return float.NaN;
+            if (turbine.Storm.Stopped && wind < turbine.RestartWind)
+            {
+                long restart = turbine.RestartEstimate ?? (previousStormStrength.HasValue
+                    ? FindPlacementRestartFrame(turbine, previousFrame, step, deficit, previousStormStrength.Value)
+                    : FindRestartFrame(settings, turbine, previousFrame, step.WindFrame, deficit));
+                turbine.RestartEstimate = restart;
+                if (restart <= step.ReadFrame)
+                {
+                    turbine.Storm = TurbineSystem.AdvanceStorm(turbine.Storm, wind, turbine.CutOut, unchecked((uint)restart));
+                    turbine.RestartEstimate = null;
+                    restarted = restart;
+                }
+            }
+            else
+                turbine.RestartEstimate = null;
+            if (!turbine.RestartEstimate.HasValue)
+                turbine.Storm = TurbineSystem.AdvanceStorm(turbine.Storm, wind, turbine.CutOut, unchecked((uint)step.ReadFrame));
+            return turbine.Storm.Factor;
         }
 
         private static void AddSolar(ref PowerSample sample, double capacity, float sun, float cloudFactor)
@@ -1144,7 +1232,7 @@ namespace DynamicWindSolar.Systems
                 (int)math.round((0.5 + halfDay) * 1440));
         }
 
-        private void ScanAlerts(Settings settings, double horizon, bool open)
+        private void ScanAlerts(Settings settings, double horizon, bool open, bool placement)
         {
             m_Alerts.Clear();
             Alert storm = null, lowWind = null, lowSolar = null;
@@ -1156,7 +1244,7 @@ namespace DynamicWindSolar.Systems
             // Visit chart times in both modes so opening the panel cannot change the short forecast.
             int chartIndex = 0;
             double chartDay = ChartDay(0);
-            double scanEnd = open ? Math.Max(horizon, ChartDay(ChartSteps - 1)) : horizon;
+            double scanEnd = open || placement ? Math.Max(horizon, ChartDay(ChartSteps - 1)) : horizon;
             long previousFrame = FrameAt(m_Day);
             long previousReadFrame = m_TurbineSystem.WindReadFrame(m_TurbineSystem.WindFrameAtRead(FrameAt(m_Day)));
             m_LowWindStrength = m_HighWindStrength = m_WindStrength;
@@ -1164,7 +1252,10 @@ namespace DynamicWindSolar.Systems
             {
                 long frame = FrameAt(day);
                 bool outputRange = open && day <= horizon;
-                var sample = Sample(settings, day, frame, open, outputRange, previousFrame);
+                var sample = Sample(settings, day, frame, open, outputRange, previousFrame, placement);
+                bool placementHour = day == chartDay && chartIndex < ChartSteps - 1;
+                if (placement && (day <= m_Day + 1 || placementHour))
+                    CachePlacementStep(sample.WindStep, placementHour);
                 previousFrame = frame;
                 float strength = day == m_Day ? m_WindStrength : sample.Weather.Strength;
                 if (outputRange)
@@ -1258,43 +1349,25 @@ namespace DynamicWindSolar.Systems
                     tick++;
                 day = next;
             }
-            if (!open && m_PendingRestarts.Count > 0)
+            if (!open && !placement && m_PendingRestarts.Count > 0)
                 ScanRemainingRestarts(settings, tick, chartIndex, previousFrame);
             m_Alerts.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.Kind.CompareTo(b.Kind));
         }
 
         private void ScanRemainingRestarts(Settings settings, double tick, int chartIndex, long previousFrame)
         {
-            for (int i = m_PendingRestarts.Count - 1; i >= 0; i--)
-            {
-                if (!m_Turbines[m_PendingRestarts[i]].AwaitingFirstRestart)
-                {
-                    m_PendingRestarts[i] = m_PendingRestarts[m_PendingRestarts.Count - 1];
-                    m_PendingRestarts.RemoveAt(i);
-                }
-            }
-
             double horizon = ChartDay(ChartSteps - 1);
-            for (int step = 0; step < MaxScanSamples && m_PendingRestarts.Count > 0; step++)
+            for (int step = 0; step < MaxScanSamples; step++)
             {
+                m_PendingRestarts.RemoveAll(index => !m_Turbines[index].AwaitingFirstRestart);
+                if (m_PendingRestarts.Count == 0)
+                    break;
+
                 double gridDay = tick / AlertSamplesPerDay;
                 double chartDay = ChartDay(chartIndex);
                 double day = math.min(horizon, math.min(gridDay, chartDay));
                 long frame = FrameAt(day);
-                long windFrame = m_TurbineSystem.WindFrameAtRead(frame);
-                long readFrame = m_TurbineSystem.WindReadFrame(windFrame);
-                float strength = readFrame > FrameAt(m_Day) ? ReadWindStrength(settings, windFrame) : float.NaN;
-                for (int i = m_PendingRestarts.Count - 1; i >= 0; i--)
-                {
-                    var turbine = m_Turbines[m_PendingRestarts[i]];
-                    if (turbine.BaseWind * strength < turbine.RestartWind)
-                    {
-                        long restart = turbine.RestartEstimate ?? FindRestartFrame(settings, turbine, previousFrame, windFrame);
-                        m_Restarts[turbine.Entity] = unchecked((uint)restart);
-                        m_PendingRestarts[i] = m_PendingRestarts[m_PendingRestarts.Count - 1];
-                        m_PendingRestarts.RemoveAt(m_PendingRestarts.Count - 1);
-                    }
-                }
+                Sample(settings, day, frame, detail: false, outputRange: false, previousFrame);
                 if (day >= horizon)
                     break;
                 if (day == gridDay)
@@ -1311,6 +1384,12 @@ namespace DynamicWindSolar.Systems
             {
                 model.Lowest = MinKnown(model.Lowest, model.SampleOutput);
                 model.Highest = MaxKnown(model.Highest, model.SampleOutput);
+                if (model.SampleMeasuredSites > 0)
+                {
+                    float wind = (float)(model.SampleSiteWind / model.SampleMeasuredSites);
+                    model.LowestSiteWind = math.min(model.LowestSiteWind, wind);
+                    model.HighestSiteWind = math.max(model.HighestSiteWind, wind);
+                }
             }
         }
 
@@ -1449,7 +1528,8 @@ namespace DynamicWindSolar.Systems
                     {
                         Kind = NoticeKind.StormForecast,
                         Text = NoticeTitle(NoticeKind.StormForecast) + "\n" +
-                            $"Up to {alert.PeakStopped} of {m_Turbines.Count} turbines may stop at the same time " +
+                            "Wind generation may stop on " +
+                            $"up to {alert.PeakStopped} of {m_Turbines.Count} turbines " +
                             $"around {ClockText(ClockMinute(alert.Start))}.",
                         Start = alert.Start,
                         End = alert.End,
@@ -1716,7 +1796,8 @@ namespace DynamicWindSolar.Systems
                 {
                     TurbineStatus.Running => "Running",
                     TurbineStatus.Throttled => "Throttled",
-                    TurbineStatus.Stopped => "Stopped",
+                    TurbineStatus.Stopped => "Storm stopped",
+                    TurbineStatus.Unavailable => "Unavailable",
                     _ => "Mixed"
                 });
                 json.WriteEndObject();
@@ -1754,6 +1835,10 @@ namespace DynamicWindSolar.Systems
                 float currentSpeed = built ? (model.MeasuredSites > 0
                     ? WindSystemExtension.ToKilometresPerHour((float)(model.SiteWind / model.MeasuredSites)) : float.NaN) : speed;
                 float siteBaseSpeed = built ? currentSpeed / m_WindStrength : baseSpeed;
+                float lowSpeed = built && m_PredictShadow ? WindSystemExtension.ToKilometresPerHour(model.LowestSiteWind) :
+                    siteBaseSpeed * m_LowWindStrength;
+                float highSpeed = built && m_PredictShadow ? WindSystemExtension.ToKilometresPerHour(model.HighestSiteWind) :
+                    siteBaseSpeed * m_HighWindStrength;
                 double fraction = built ? model.Now / model.Rated :
                     TurbineSystem.WindFraction(speed, WindSystemExtension.ToKilometresPerHour(wind.m_MaximumWind));
                 if (!built && stormProtection && math.isfinite(fraction))
@@ -1770,9 +1855,9 @@ namespace DynamicWindSolar.Systems
                 json.WritePropertyName("now");
                 json.WriteValue(Known(currentSpeed * multiplier));
                 json.WritePropertyName("low");
-                json.WriteValue(Known(siteBaseSpeed * m_LowWindStrength * multiplier));
+                json.WriteValue(Known(lowSpeed * multiplier));
                 json.WritePropertyName("high");
-                json.WriteValue(Known(siteBaseSpeed * m_HighWindStrength * multiplier));
+                json.WriteValue(Known(highSpeed * multiplier));
                 json.WritePropertyName("ratedShare");
                 json.WriteValue(Known(fraction * 100f));
                 json.WriteEndObject();
