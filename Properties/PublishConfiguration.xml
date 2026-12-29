@@ -7,48 +7,71 @@
 
 In the base game the wind never changes, and an overcast sky barely affects solar plants. This mod makes wind and solar behave more like the real thing. Some days you have power to sell. On others you need a backup.
 
-**Version 1.0.0** · Released 29 December 2026 · Made for game version 1.7
+**Version 1.0.0** - Released 29 December 2026 - Made for game version 1.7
 
-## ☕ Support the mod
-**👍 Like it? Leave a like!** It helps other players find the mod.
+## LIKE IT? PLEASE SUPPORT THE MOD
 
-**☕ [Buy me a coffee on Ko-fi](https://ko-fi.com/goaulds)** and help me make more mods. The mod is free and will stay free.
+**Leave a like!** - It helps other players find the mod.
+
+**Buy me a coffee on Ko-fi**: [https://ko-fi.com/goaulds](https://ko-fi.com/goaulds)
+
+The mod is free and will stay free. Your support helps me make more mods.
+
+## Real climate data for your map
+
+The seasons are not made up. The mod uses long-term monthly averages from NASA for wind strength, wind direction and cloud cover, chosen by the real location of your map.
+
+- **Base game climates**: each one has its own data, from Iceland and Patagonia to Texas and Shanghai.
+- **Custom maps**: they work too. The mod uses the map's coordinates and data for that part of the world.
+- **No usable coordinates**: the map gets a simple seasonal wind pattern instead.
+
+## Make it your own
+
+Everything can be changed at any time in Options. Every setting has a short explanation when you point at it.
+
+- **More or less wind**: set the prevailing wind from 25% to 200% on any map. Great for calm maps.
+- **Wind direction**: turn it up to 180 degrees either way and choose how far it can swing.
+- **Gusts and lulls**: set how much the wind speed varies, or turn dynamic wind off.
+- **Storms**: choose when turbines shut down, or turn storm protection off.
+- **Clouds**: set how much solar power an overcast sky takes, from 10% to 90%.
+- **Forecast**: from perfectly accurate to very uncertain.
+- **On or off**: seasons, weather fronts, passing clouds, turbine height and warnings each have their own switch.
 
 ## Features
 
-### 🌬️ Wind
+### Wind
 - **Dynamic wind**: speed and direction vary around the map's prevailing wind. Air pollution drifts with it.
-- **Seasons**: monthly climate averages for the map's location shape the wind. Maps without usable coordinates use a simple seasonal pattern.
+- **Seasons**: strength and direction change through the year, based on real climate data.
 - **Weather fronts**: every few days the wind turns, picks up and brings clouds.
 
-### ⚡ Wind turbines
+### Wind turbines
 - **Height matters**: taller models reach full power at lower map wind speeds.
 - **Storm protection**: each turbine throttles, stops and restarts by its own local wind.
 - **Realistic rotor speed**: rotors no longer spin faster and faster above full power.
 
-### ☀️ Solar
+### Solar
 - **Clouds count**: a fully overcast sky cuts solar output by 75% by default.
-- **Passing clouds** make output rise and fall during the day.
+- **Passing clouds**: output rises and falls during the day.
 
-### 📊 Forecast and information
-- **24-hour forecast** of wind and solar power, fronts, storm shutdowns and calm periods.
-- **It can be wrong**, like a real forecast. It is revised every three game hours and gets more accurate as the time approaches.
+### Forecast and information
+- **24-hour forecast**: wind and solar power, fronts, storm shutdowns and calm periods.
+- **Realistic uncertainty**: like a real forecast, it can be wrong. It is revised every three game hours and gets more accurate as the time approaches.
 - **Turbine details**: status, local wind, output, storm limits and the full power curve.
-- **Warnings** before fronts and when a storm stops turbines.
+- **Warnings**: short messages before fronts and when a storm stops turbines.
 
 ## How to use
-1. Load a city. New and existing saves both work.
-2. Click the **wind icon** in the top-left corner to open the forecast.
-3. Click any **wind turbine** to see its data.
-4. Change or turn off each effect in **Options &gt; Dynamic Wind &amp; Solar**.
+- Load a city. New and existing saves both work.
+- Click the wind icon in the top-left corner to open the forecast.
+- Click any wind turbine to see its data.
+- Change or turn off each effect in Options, under Dynamic Wind &amp; Solar.
 
 Plan for calm days: keep batteries, imports or another power plant ready.
 
 ## Compatibility and saves
-- **Add or remove it at any time.** The mod adds no data of its own to your saves. In our test, a city saved during a storm loaded without the mod and was back to normal within about a minute.
+- **Add or remove it at any time**: the mod adds no data of its own to your saves. In our test, a city saved during a storm loaded without the mod and was back to normal within about a minute.
 - **Performance**: we measured no frame rate drop in a test city of 130,000 residents with 40 turbines.
-- **Other mods** that change the wind map, clouds, solar output, turbine wind limits, rotor animation or building efficiency can conflict.
-- **Natural disasters** stay as in the base game.
+- **Other mods**: those that change the wind map, clouds, solar output, turbine wind limits, rotor animation or building efficiency can conflict.
+- **Natural disasters**: they stay as in the base game.
 
 ## Known limitations
 - Turbines do not react to tornadoes yet. This is planned for a later version.
@@ -56,23 +79,44 @@ Plan for calm days: keep batteries, imports or another power plant ready.
 - Storm protection also stops solar panels mounted on an upgraded turbine.
 
 ## FAQ
-**Why did my turbine stop?** The wind reached its cut-out speed. It restarts when the wind has dropped far enough. You can raise the cut-out in Options.
 
-**Why is there so little power today?** Calm and cloudy periods are part of the mod. Check the forecast to see when they end.
+### Why did my turbine stop?
+The wind reached its cut-out speed. It restarts when the wind has dropped far enough. You can raise the cut-out in Options.
 
-**Can I have a perfect forecast?** Yes. Set **Forecast uncertainty** to 0%.
+### Why is there so little power today?
+Calm and cloudy periods are part of the mod. Check the forecast to see when they end.
+
+### Can I have a perfect forecast?
+Yes. Set Forecast uncertainty to 0% in Options.
 
 ## Found a bug?
-1. Open **Options &gt; Dynamic Wind &amp; Solar &gt; Support** and click **Create bug report**.
-2. Read the file. It can contain names of custom assets and mods. Nothing is uploaded by itself.
-3. Send it to **Goaulds.Mod@gmail.com** or attach it on [GitHub](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml).
+- Open the mod's page in Options, go to Support and click Create bug report.
+- Read the file. It can contain names of custom assets and mods. Nothing is uploaded by itself.
+- Send the file by email or attach it on GitHub.
+
+**Email**: Goaulds.Mod@gmail.com
+
+**GitHub**: [https://github.com/Goaulds/DynamicWindSolar/issues](https://github.com/Goaulds/DynamicWindSolar/issues)
+
+## Version history
+
+### 1.0.0 - 29 December 2026
+- First release
+- Dynamic and seasonal wind, weather fronts
+- Turbine height effect, storm protection, realistic rotor speed
+- Stronger cloud effect on solar power
+- 24-hour forecast with adjustable uncertainty
+- Turbine details, warnings and bug reports
 
 ## Credits
-- Made by **Goaulds**. The [source code](https://github.com/Goaulds/DynamicWindSolar) is public for reading. Reuse requires permission.
-- Seasonal wind data: NASA POWER.
+- Made by Goaulds.
+- The source code is public on GitHub for reading. Reuse requires permission.
+- Climate data for wind and clouds: NASA POWER.
 - The mod icon was made with AI. The screenshots are from the game.
 
-**Thank you for playing! 👍 Leave a like and ☕ [support me on Ko-fi](https://ko-fi.com/goaulds) if you enjoy the mod.**
+**Thank you for playing!** - If you enjoy the mod, please leave a like.
+
+**Ko-fi**: [https://ko-fi.com/goaulds](https://ko-fi.com/goaulds)
 	</LongDescription>
 	<Thumbnail Value="Properties/Thumbnail.png" />
 	<Screenshot Value="Properties/Screenshots/1-storm-arrives.jpg" />
