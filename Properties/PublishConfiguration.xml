@@ -80,11 +80,15 @@ Plan for calm days: keep batteries, imports or another power plant ready.
 - **Other mods**: those that change the wind map, clouds, solar output, turbine wind limits, rotor animation or building efficiency can conflict.
 - **Natural disasters**: they stay as in the base game.
 
+## Known issue in 1.1.0
+**Batteries and solar panels on wind turbines stop together with the turbine in a storm.** They should keep working. This will be fixed in version 1.2. In calm weather they work normally.
+
+Until then, you can turn storm protection off in Options.
+
 ## Known limitations
 - Turbines do not react to tornadoes.
 - A turbine with several upgrades can cost slightly more than 30% in calm weather. The Money overview does not include district cost modifiers.
 - In very strong wind, the limit on rotor speed is shared by all turbines of the same model.
-- Storm protection also stops solar panels mounted on an upgraded turbine.
 
 ## FAQ
 

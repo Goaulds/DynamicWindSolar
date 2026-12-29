@@ -66,6 +66,11 @@ Tested in a city with about 130,000 residents, 40 wind turbines and a solar plan
 
 These numbers come from one PC and one city. As with any mod, keep a backup of cities you care about.
 
+## Known issue in 1.1.0
+**Batteries and solar panels on wind turbines stop together with the turbine in a storm.** They should keep working. This will be fixed in version 1.2. In calm weather they work normally.
+
+Until then, you can turn storm protection off in Options.
+
 ## Found a bug? Send it here
 
 - 📧 **Email: [Goaulds.Mod@gmail.com](mailto:Goaulds.Mod@gmail.com)** (no GitHub account needed)
