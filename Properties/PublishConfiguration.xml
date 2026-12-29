@@ -115,7 +115,7 @@ These are plans, not promises. There are no dates, and details can change.
 - **Reserves and batteries**: store cheap power, sell it when it is expensive and keep a reserve for storms.
 - **Control room**: plan, output, demand, prices and trade in one place.
 
-Every part will be optional. Tell me in the comments what you would like to see first.
+Every part will be optional. **Tell me what you would like to see first**: https://forum.paradoxplaza.com/forum/threads/dynamic-wind-solar-feedback-and-suggestions.1958767/
 
 ## Version history
 
@@ -145,7 +145,7 @@ Every part will be optional. Tell me in the comments what you would like to see 
 	<Screenshot Value="Properties/Screenshots/4-storm-shutdown.jpg" />
 	<Screenshot Value="Properties/Screenshots/5-after-the-storm.jpg" />
 	<Tag Value="Code Mod" />
-	<ForumLink Value="" />
+	<ForumLink Value="https://forum.paradoxplaza.com/forum/threads/dynamic-wind-solar-feedback-and-suggestions.1958767/" />
 	<ExternalLink Type="github" Url="https://github.com/Goaulds/DynamicWindSolar" />
 	<ExternalLink Type="kofi" Url="https://ko-fi.com/goaulds" />
 	<ModVersion Value="1.0.0" />

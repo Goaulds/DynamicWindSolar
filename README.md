@@ -87,3 +87,7 @@ Seasonal wind data: NASA POWER. The mod icon and the illustrations in the guide 
 ## Support
 
 The mod is free and will stay free. You can support my work on [Ko-fi](https://ko-fi.com/goaulds).
+
+## Feedback and suggestions
+
+Share ideas and questions in the [Paradox forum thread](https://forum.paradoxplaza.com/forum/threads/dynamic-wind-solar-feedback-and-suggestions.1958767/).
