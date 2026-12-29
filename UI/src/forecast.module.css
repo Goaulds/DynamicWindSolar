@@ -553,20 +553,20 @@
 
 .notice {
     position: absolute;
-    top: 0rem;
+    top: 0;
     left: 46rem;
-    width: 330rem;
-    padding: 8rem 12rem;
+    max-width: 740rem;
+    padding: 3rem 12rem;
     border-left: 4rem solid #ffce78;
     background-color: #233540;
     color: #f1f7fa;
     font-size: 14rem;
+    white-space: nowrap;
     pointer-events: auto;
     z-index: 30;
 }
 
 .noticeTitle {
-    margin-bottom: 2rem;
     font-weight: bold;
 }
 

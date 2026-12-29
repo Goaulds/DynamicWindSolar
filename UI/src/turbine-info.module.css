@@ -20,6 +20,10 @@
     font-weight: bold;
 }
 
+.solarHeading {
+    padding: 2rem 8rem 0;
+}
+
 .header,
 .row,
 .current {

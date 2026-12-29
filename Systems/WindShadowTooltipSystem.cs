@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using Colossal.Serialization.Entities;
 using Game;
+using Game.Buildings;
 using Game.Common;
 using Game.Prefabs;
 using Game.SceneFlow;
@@ -25,11 +26,14 @@ namespace DynamicWindSolar.Systems
         private readonly StringTooltip m_Max = new StringTooltip { path = "DynamicWindSolar.OutlookMax" };
         private readonly StringTooltip m_Usual = new StringTooltip { path = "DynamicWindSolar.WindShadowUsual" };
         private readonly StringTooltip m_Other = new StringTooltip { path = "DynamicWindSolar.WindShadowOther" };
+        private readonly StringTooltip m_SolarAverage = new StringTooltip { path = "DynamicWindSolar.SolarOutlookAverage", color = TooltipColor.Info };
+        private readonly StringTooltip m_SolarMax = new StringTooltip { path = "DynamicWindSolar.SolarOutlookMax", color = TooltipColor.Info };
         private TurbineSystem m_Turbines;
         private ForecastSystem m_Forecast;
         private ToolSystem m_Tools;
         private EntityQuery m_Previews;
         private bool m_Failed;
+        private bool m_SolarFailed;
 
         protected override void OnCreate()
         {
@@ -43,7 +47,7 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
-            m_Failed = false;
+            m_Failed = m_SolarFailed = false;
             m_Placement.Clear();
             base.OnGamePreload(purpose, mode);
         }
@@ -53,26 +57,34 @@ namespace DynamicWindSolar.Systems
             if (!(m_Tools.activeTool is ObjectToolSystem tool))
                 return;
             var mode = tool.actualMode;
-            if (mode != ObjectToolSystem.Mode.Create && mode != ObjectToolSystem.Mode.Move)
+            if (mode != ObjectToolSystem.Mode.Create && mode != ObjectToolSystem.Mode.Move && mode != ObjectToolSystem.Mode.Upgrade)
                 return;
 
             var settings = Mod.Options;
-            if (settings?.ShowWindShadowWhenPlacing != true || m_Failed ||
+            if (settings?.ShowWindShadowWhenPlacing != true ||
                 !GameManager.instance.gameMode.IsGame() || GameManager.instance.isGameLoading)
             {
                 m_Placement.Clear();
                 return;
             }
-            if (m_Turbines.SaveInProgress || !m_Turbines.WindReady)
+            if (m_Turbines.SaveInProgress)
                 return;
 
             try
             {
                 var prefab = tool.GetPrefab();
-                if (prefab == null || !prefab.TryGet<WindPowered>(out var wind) || wind.m_Production <= 0)
+                if (prefab == null)
                     return;
 
-                ShowPlacement(settings, mode == ObjectToolSystem.Mode.Move);
+                if (prefab.TryGet<WindPowered>(out var wind))
+                {
+                    if (mode != ObjectToolSystem.Mode.Upgrade && !m_Failed && m_Turbines.WindReady && wind.m_Production > 0)
+                        ShowPlacement(settings, mode == ObjectToolSystem.Mode.Move);
+                    if (!m_SolarFailed && mode == ObjectToolSystem.Mode.Move)
+                        ShowSolarPlacement(settings, prefab, mode);
+                }
+                else if (!m_SolarFailed)
+                    ShowSolarPlacement(settings, prefab, mode);
             }
             catch (Exception e)
             {
@@ -81,6 +93,162 @@ namespace DynamicWindSolar.Systems
                 Mod.Log.Error($"Wind shadow placement tooltip failed. {e.GetType().FullName}\n" +
                     new System.Diagnostics.StackTrace(e, false));
             }
+        }
+
+        private void ShowSolarPlacement(Settings settings, PrefabBase prefab, ObjectToolSystem.Mode mode)
+        {
+            try
+            {
+                if (prefab.name == SolarTrackerPrefabSystem.Tracker)
+                {
+                    ShowTrackerPlacement(settings, prefab);
+                    return;
+                }
+                if (mode == ObjectToolSystem.Mode.Move)
+                {
+                    ShowMovingSolar(settings);
+                    return;
+                }
+                if (!prefab.TryGet<SolarPowered>(out var solar))
+                    return;
+
+                int tracked = prefab.name == SolarTrackerPrefabSystem.PlantTracker && m_Turbines.PlantTrackingEnabled(settings)
+                    ? solar.m_Production : 0;
+                bool turbine = prefab.name == SolarTrackerPrefabSystem.SolarAssist;
+                ReadSolarPreview(prefab, out var owner, out float height);
+                if (turbine && EntityManager.HasComponent<PrefabRef>(owner))
+                {
+                    EntityManager.CompleteDependencyBeforeRO<InstalledUpgrade>();
+                    EntityManager.CompleteDependencyBeforeRO<PrefabRef>();
+                    EntityManager.CompleteDependencyBeforeRO<SolarPoweredData>();
+                    var upgrades = m_Turbines.ReadSolarUpgrades(owner, EntityManager.GetComponentData<PrefabRef>(owner).m_Prefab);
+                    upgrades.AssistRating += solar.m_Production;
+                    tracked = m_Turbines.TrackedAssistRating(settings, upgrades);
+                }
+                AddSolarOutlook(settings, solar.m_Production, ReadOriginalEfficiency(owner), tracked, turbine,
+                    m_Turbines.ReadPanelSnow(owner, turbine), height);
+            }
+            catch (Exception e)
+            {
+                m_SolarFailed = true;
+                Mod.Log.Error($"Solar placement tooltip failed. {e.GetType().FullName}\n" +
+                    new System.Diagnostics.StackTrace(e, false));
+            }
+        }
+
+        private void ShowMovingSolar(Settings settings)
+        {
+            m_Previews.CompleteDependency();
+            using var previews = m_Previews.ToEntityArray(Allocator.Temp);
+            foreach (Entity preview in previews)
+            {
+                var temp = EntityManager.GetComponentData<Temp>(preview);
+                Entity prefab = EntityManager.GetComponentData<PrefabRef>(preview).m_Prefab;
+                if (temp.m_Original == Entity.Null ||
+                    (temp.m_Flags & (TempFlags.Cancel | TempFlags.Delete | TempFlags.Upgrade | TempFlags.Hidden | TempFlags.SubDetail)) != 0 ||
+                    (!EntityManager.HasComponent<SolarPoweredData>(prefab) && !EntityManager.HasComponent<WindPoweredData>(prefab)) ||
+                    EntityManager.HasComponent<ServiceUpgradeData>(prefab))
+                    continue;
+                ShowInstalledSolar(settings, temp.m_Original, prefab, EntityManager.HasComponent<WindPoweredData>(prefab),
+                    EntityManager.GetComponentData<Transform>(preview).m_Position.y);
+                return;
+            }
+        }
+
+        private void ShowTrackerPlacement(Settings settings, PrefabBase tracker)
+        {
+            ReadSolarPreview(tracker, out var owner, out float height);
+            if (!EntityManager.HasComponent<PrefabRef>(owner))
+                return;
+            Entity prefab = EntityManager.GetComponentData<PrefabRef>(owner).m_Prefab;
+            if (EntityManager.HasComponent<WindPoweredData>(prefab))
+                ShowInstalledSolar(settings, owner, prefab, true, height, addingTracker: true);
+        }
+
+        private void ReadSolarPreview(PrefabBase asset, out Entity owner, out float height)
+        {
+            owner = Entity.Null;
+            height = float.NaN;
+            var prefabs = World.GetExistingSystemManaged<PrefabSystem>();
+            if (!prefabs.TryGetEntity(asset, out var previewPrefab))
+                return;
+            EntityManager.CompleteDependencyBeforeRO<Owner>();
+            foreach (var (temp, transform, prefab, preview) in SystemAPI.Query<RefRO<Temp>, RefRO<Transform>, RefRO<PrefabRef>>()
+                .WithNone<Deleted>().WithEntityAccess())
+            {
+                if (prefab.ValueRO.m_Prefab != previewPrefab ||
+                    (temp.ValueRO.m_Flags & (TempFlags.Cancel | TempFlags.Delete)) != 0)
+                    continue;
+
+                height = transform.ValueRO.m_Position.y;
+                if (EntityManager.HasComponent<Owner>(preview))
+                {
+                    owner = EntityManager.GetComponentData<Owner>(preview).m_Owner;
+                    if (EntityManager.HasComponent<Temp>(owner))
+                        owner = EntityManager.GetComponentData<Temp>(owner).m_Original;
+                    if (owner != Entity.Null)
+                        height = m_Turbines.ReadPanelHeight(owner);
+                }
+                return;
+            }
+        }
+
+        private void ShowInstalledSolar(Settings settings, Entity entity, Entity prefab, bool turbine, float height, bool addingTracker = false)
+        {
+            EntityManager.CompleteDependencyBeforeRO<InstalledUpgrade>();
+            EntityManager.CompleteDependencyBeforeRO<PrefabRef>();
+            EntityManager.CompleteDependencyBeforeRO<SolarPoweredData>();
+            var upgrades = m_Turbines.ReadSolarUpgrades(entity, prefab);
+            int rated = math.max(0, upgrades.Combined.m_Production);
+            if (addingTracker && upgrades.AssistRating == 0)
+            {
+                m_SolarAverage.value = LocalizedString.Id(Localization.SolarTrackerNeedsAssist);
+                AddMouseTooltip(m_SolarAverage);
+                return;
+            }
+            if (rated == 0)
+                return;
+            float efficiency = ReadOriginalEfficiency(entity);
+            float snow = m_Turbines.ReadPanelSnow(entity, turbine);
+            int tracked = turbine ? m_Turbines.TrackedAssistRating(settings, upgrades) :
+                m_Turbines.PlantTrackingEnabled(settings) ? upgrades.PlantRating : 0;
+            if (addingTracker)
+            {
+                upgrades.TrackerEnabled = true;
+                int afterTracked = m_Turbines.TrackedAssistRating(settings, upgrades);
+                if (m_Forecast.GetSolarOutlook(settings, rated, efficiency, tracked, turbine, snow, height) is { } before &&
+                    m_Forecast.GetSolarOutlook(settings, rated, efficiency, afterTracked, turbine, snow, height) is { } after)
+                {
+                    m_SolarAverage.value = LocalizedString.Id(Localization.SolarTrackerOutlook,
+                        ("BEFORE", Number(before.Average, "0.00")), ("AFTER", Number(after.Average, "0.00")));
+                    AddMouseTooltip(m_SolarAverage);
+                }
+                return;
+            }
+            AddSolarOutlook(settings, rated, efficiency, tracked, turbine, snow, height);
+        }
+
+        private float ReadOriginalEfficiency(Entity owner)
+        {
+            if (owner == Entity.Null)
+                return 1f;
+            EntityManager.CompleteDependencyBeforeRO<Building>();
+            EntityManager.CompleteDependencyBeforeRO<Efficiency>();
+            bool inactive = EntityManager.HasComponent<Building>(owner) &&
+                BuildingUtils.CheckOption(EntityManager.GetComponentData<Building>(owner), BuildingOption.Inactive);
+            return ForecastSystem.ReadEfficiency(EntityManager, owner, inactive, m_Turbines);
+        }
+
+        private void AddSolarOutlook(Settings settings, int rated, float efficiency, int tracked, bool turbine, float snow, float height)
+        {
+            if (m_Forecast.GetSolarOutlook(settings, rated, efficiency, tracked, turbine, snow, height) is not { } outlook)
+                return;
+            m_SolarAverage.value = LocalizedString.Id(Localization.SolarOutlookAverage,
+                ("OUTPUT", Number(outlook.Average, "0.0")));
+            m_SolarMax.value = LocalizedString.Id(Localization.SolarOutlookMax,
+                ("OUTPUT", Number(outlook.Max, "0.0")));
+            AddMouseTooltip(m_SolarAverage);
+            AddMouseTooltip(m_SolarMax);
         }
 
         private void ShowPlacement(Settings settings, bool moving)
@@ -133,6 +301,8 @@ namespace DynamicWindSolar.Systems
             }
             if (outlook is ForecastSystem.PlacementOutlook next)
                 AddOutlook(next, shadow);
+            if (original != Entity.Null)
+                ShowInstalledSolar(settings, original, prefab, true, position.y);
             if (shadow && (math.isfinite(usual) || math.isfinite(usualMegawatts) && usualMegawatts > 0))
             {
                 m_Usual.value = !math.isfinite(usual) ? LocalizedString.Id(Localization.ShadowUsualGain, ("GAIN", Number(usualMegawatts, "+0.0"))) :

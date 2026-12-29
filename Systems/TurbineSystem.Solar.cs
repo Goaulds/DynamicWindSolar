@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using Game;
 using Game.Buildings;
 using Game.Common;
+using Game.Notifications;
 using Game.Prefabs;
 using Game.Rendering;
 using Game.Simulation;
 using Game.Tools;
+using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 
@@ -20,9 +22,17 @@ namespace DynamicWindSolar.Systems
             public TurbineWind Wind;
             public float2 ProductionWind;
             public float? Sun;
+            public bool BatteryFloor;
         }
 
         private readonly Dictionary<Entity, MixedOutput> m_MixedOutput = new Dictionary<Entity, MixedOutput>();
+        private readonly Dictionary<Entity, (int Rated, int Tracked, double Gain)> m_TrackerGains =
+            new Dictionary<Entity, (int, int, double)>();
+        private (bool Tracking, bool Snow, bool PassingClouds, bool SeasonalSunshine, int OvercastLoss, bool WeatherFronts)
+            m_TrackerGainSettings;
+        private readonly Dictionary<Entity, (float Baseline, bool ProtectBattery)> m_TrackingFactorsToRestore =
+            new Dictionary<Entity, (float, bool)>();
+        private readonly List<Entity> m_RestoredTrackingFactors = new List<Entity>();
         private readonly Dictionary<Entity, float?> m_StormRotorFactors = new Dictionary<Entity, float?>();
         private readonly List<Entity> m_RestoredStormRotors = new List<Entity>();
         private float m_MixedSun = float.NaN;
@@ -43,42 +53,98 @@ namespace DynamicWindSolar.Systems
 
         internal void RefreshMixedOutput(bool forProduction = true)
         {
+            var settings = Mod.Options;
+            InvalidateTrackerGains(settings, forProduction);
             RestoreStormRotorFactors();
             RestoreOutputFactorsAfterSave();
+            RestoreTrackingFactors();
+            // Read live membership once per refresh, even if a paused edit leaves the frame unchanged.
+            m_SolarUpgradeSnapshots.Clear();
+            RefreshPanelSnow(settings);
+            bool tracking = settings?.SunTracking == true;
+            var light = m_Weather.CurrentSolarLight(tracking);
+            RefreshPlantTracking(settings, light, forProduction);
             if (m_MixedOutput.Count == 0 || m_MixedOutputFailed)
                 return;
 
             try
             {
-                m_MixedSun = m_Weather.CurrentSolarFraction(forProduction);
+                CompleteSolarUpgradeReads();
+                float transmission = light.Fixed > 0f ? m_Weather.ApplySolarCover(1f, forProduction) : 1f;
+                m_MixedSun = light.Fixed * transmission;
+                float? productionSun = null;
                 var map = WindSystemExtension.ReadWindMap(m_Wind);
                 foreach (var entry in m_MixedOutput)
                 {
                     var entity = entry.Key;
                     var output = entry.Value;
-                    var site = output.Site;
-                    if (m_OutputFactorsToRestore.ContainsKey(entity) || m_StormRotorFactors.ContainsKey(entity))
+                    if (m_OutputFactorsToRestore.ContainsKey(entity) || m_StormRotorFactors.ContainsKey(entity) ||
+                        m_TrackingFactorsToRestore.ContainsKey(entity))
                         continue;
-                    if (!CanWriteMixedOutput(entity))
+                    if (!CanWriteMixedOutput(entity) || !EntityManager.HasComponent<PrefabRef>(entity))
                     {
+                        output.Sun = null;
                         ReleaseOutputFactor(entity);
                         continue;
                     }
 
-                    // PowerPlantAI reads the current map. Keep the shadow, gust and storm state from our wind update.
+                    // Refresh ratings from installed upgrades. The last wind scan can predate an upgrade edit.
+                    var site = output.Site;
+                    Entity prefab = EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab;
+                    var upgrades = ReadSolarUpgradeSnapshot(entity, prefab);
+                    site.SolarProduction = math.max(0, upgrades.Combined.m_Production);
+                    if (upgrades.CombinedWind.m_MaximumWind > 0f)
+                    {
+                        site.Production = upgrades.CombinedWind.m_Production;
+                        site.Rated = upgrades.CombinedWind.m_MaximumWind;
+                    }
+                    output.Site = site;
                     output.ProductionWind = WindSystemExtension.MeasureWindVector(site.Position, map);
-                    output.Sun = m_MixedSun;
                     var storm = GetStormState(entity);
-                    float factor = MixedFactor(site, output.ProductionWind, output.Wind, storm.Factor, m_MixedSun);
-                    if (factor == 1f)
-                        ReleaseOutputFactor(entity);
-                    else
-                        SetOutputFactor(entity, factor, storm.Factor < 1f);
+                    if (site.SolarProduction <= 0)
+                    {
+                        output.Sun = null;
+                        var currentWind = new TurbineWind(math.length(output.ProductionWind), output.Wind.Deficit,
+                            output.Wind.Gust, output.Wind.Difference);
+                        ApplyOrdinaryOutput(site, currentWind, storm);
+                        continue;
+                    }
+
+                    int tracked = TrackedAssistRating(settings, upgrades);
+                    float share = TrackingShare(tracked, site.SolarProduction);
+                    float cover = ReadPanelSnow(entity, turbine: true);
+                    float snow = SolarSnow.Factor(cover);
+                    float fixedSun = m_MixedSun * snow;
+                    float targetSun = light.Combined(share, turbine: true) * transmission * snow;
+                    float baseline = MixedFactor(site, output.ProductionWind, output.Wind, storm.Factor, m_MixedSun, fixedSun);
+                    float factor = tracked > 0
+                        ? MixedFactor(site, output.ProductionWind, output.Wind, storm.Factor, m_MixedSun, targetSun)
+                        : baseline;
+                    // Keep the untracked wind adjustment when it independently exceeds the tracking limit.
+                    float cap = math.max(SolarLight.MaxTrackingFactor, baseline);
+                    if (factor > cap)
+                    {
+                        targetSun = math.lerp(fixedSun, targetSun, (cap - baseline) / (factor - baseline));
+                        factor = cap;
+                    }
+                    bool protectBattery = storm.Factor < 1f || cover > 0f;
+                    bool compareTracking = forProduction && factor > baseline;
+                    float fixedEfficiency = compareTracking ? ReadFixedSolarEfficiency(entity, baseline, protectBattery) : 0f;
+                    output.BatteryFloor = ApplySolarOutputFactor(entity, baseline, factor, protectBattery, forProduction);
+                    output.Sun = targetSun;
+                    if (compareTracking)
+                        RecordTrackerGain(entity, output, tracked, fixedEfficiency,
+                            productionSun ??= m_Weather.ReadProductionSunlight());
+#if TESTCONTROL
+                    if (tracked > 0 && forProduction)
+                        TrackSolarLog(entity, light, light.K.Turbine, factor);
+#endif
                 }
             }
             catch (Exception e)
             {
                 m_MixedOutputFailed = true;
+                m_TrackerGains.Clear();
                 var cleanup = new Cleanup();
                 cleanup.Record("separate turbine solar output", e, error =>
                 {
@@ -102,6 +168,7 @@ namespace DynamicWindSolar.Systems
                         }
                         else
                             ApplyOrdinaryOutput(site, wind, storm);
+                        m_TrackingFactorsToRestore.Remove(entity);
                     }
                     catch (Exception fallbackError)
                     {
@@ -114,27 +181,79 @@ namespace DynamicWindSolar.Systems
             }
         }
 
+        private bool ApplySolarOutputFactor(Entity entity, float baseline, float tracked, bool protectBattery, bool forProduction)
+        {
+            if (m_OutputFactorsToRestore.ContainsKey(entity) || m_StormRotorFactors.ContainsKey(entity) ||
+                m_TrackingFactorsToRestore.ContainsKey(entity))
+                return false;
+            if (forProduction && tracked != baseline && math.isfinite(tracked))
+            {
+                m_TrackingFactorsToRestore[entity] = (baseline, protectBattery);
+                baseline = tracked;
+            }
+            if (baseline != 1f)
+                return SetOutputFactor(entity, baseline, protectBattery);
+            ReleaseOutputFactor(entity);
+            return false;
+        }
+
+        internal void RestoreTrackingFactors()
+        {
+            if (m_TrackingFactorsToRestore.Count == 0)
+                return;
+            var cleanup = new Cleanup();
+            foreach (var entry in m_TrackingFactorsToRestore)
+            {
+                Entity entity = entry.Key;
+                if (m_StormRotorFactors.ContainsKey(entity) || m_OutputFactorsToRestore.ContainsKey(entity))
+                    continue;
+                try
+                {
+                    if (entry.Value.Baseline == 1f || !CanWriteMixedOutput(entity))
+                        RestoreOutputFactor(entity);
+                    else
+                        SetOutputFactor(entity, entry.Value.Baseline, entry.Value.ProtectBattery);
+                    m_RestoredTrackingFactors.Add(entity);
+                }
+                catch (Exception e)
+                {
+                    cleanup.Record("solar tracking efficiency", e);
+                    cleanup.Run("releasing solar tracking efficiency", () =>
+                    {
+                        RestoreOutputFactor(entity);
+                        m_RestoredTrackingFactors.Add(entity);
+                    });
+                }
+            }
+            foreach (var entity in m_RestoredTrackingFactors)
+                m_TrackingFactorsToRestore.Remove(entity);
+            m_RestoredTrackingFactors.Clear();
+            cleanup.Report("Restoring efficiency after power production");
+        }
+
         private bool CanWriteMixedOutput(Entity entity) =>
             EntityManager.HasBuffer<Efficiency>(entity) && EntityManager.HasComponent<Building>(entity) &&
             !EntityManager.HasComponent<Deleted>(entity) &&
             !BuildingUtils.CheckOption(EntityManager.GetComponentData<Building>(entity), BuildingOption.Inactive);
 
-        private static float MixedFactor(WindSite site, float2 vector, TurbineWind sampled, float storm, float sun)
+        private static float MixedFactor(WindSite site, float2 vector, TurbineWind sampled, float storm,
+            float vanillaSun, float targetSun)
         {
             var wind = new TurbineWind(math.length(vector), sampled.Deficit, sampled.Gust, sampled.Difference);
             float ordinary = storm * wind.OutputFactor(site.Rated);
             float adjusted = wind.Fraction(site.Rated);
-            if (site.Production <= 0 || !math.isfinite(sun) || sun <= 0f || !math.isfinite(adjusted))
+            if (site.Production <= 0 || !math.isfinite(targetSun) || vanillaSun <= 0f || !math.isfinite(adjusted))
                 return ordinary;
 
             var rated = new WindPoweredData { m_Production = site.Production, m_MaximumWind = site.Rated };
             float baseline = PowerPlantAISystem.GetWindProduction(rated, new Wind { m_Wind = vector }, 1f).x;
-            double solar = site.SolarProduction * (double)sun;
-            double total = baseline + solar;
+            double total = baseline + site.SolarProduction * (double)vanillaSun;
             if (!math.isfinite(total) || total <= 1e-6)
                 return ordinary;
 
-            return (float)((site.Production * (double)adjusted * storm + solar) / total);
+            // Fit the shared building factor to total output using the same wind target with or without tracking.
+            double targetWind = (wind.Neutral ? baseline : site.Production * (double)adjusted) * storm;
+            return (float)((targetWind + site.SolarProduction * (double)targetSun) / total);
         }
 
         internal (double Wind, double Solar, double FloorLeak, double Chargeable) ReadCurrentOutput(Entity entity,
@@ -142,20 +261,21 @@ namespace DynamicWindSolar.Systems
             StormState storm, float clearSun, float solarFraction)
         {
             double measured = math.max(0, producer.m_Capacity);
-            if (efficiency == 0f || measured == 0)
+            if (efficiency == 0f || measured == 0 || (ratedSolar > 0 && ReadDisconnectionStatus(entity) != null))
                 return default;
             if (ratedWind <= 0)
             {
-                double solar = math.min(measured, ratedSolar);
+                double maximum = ForecastSystem.SolarOutput(ratedSolar, efficiency, 1f);
+                double solar = math.isfinite(maximum) ? math.min(measured, maximum) : measured;
                 return (0, solar, 0, solar);
             }
 
-            bool floor = storm.Factor < 1f && HasStormBatteryFloor(entity);
             if (ratedSolar <= 0)
-                return floor ? (0, 0, math.min(measured, 0.01 * ratedWind), 0) :
+                return storm.Factor < 1f && HasStormBatteryFloor(entity) ? (0, 0, math.min(measured, 0.01 * ratedWind), 0) :
                     storm.Factor == 0f ? default : (measured, 0, 0, measured);
 
-            bool mixed = m_MixedOutput.TryGetValue(entity, out var output);
+            bool mixed = m_MixedOutput.TryGetValue(entity, out var output) && output.Sun.HasValue &&
+                output.Site.SolarProduction == ratedSolar;
             if (mixed)
             {
                 var wind = new TurbineWind(math.length(output.ProductionWind), output.Wind.Deficit, output.Wind.Gust, output.Wind.Difference);
@@ -163,27 +283,28 @@ namespace DynamicWindSolar.Systems
                 solarFraction = output.Sun ?? solarFraction;
                 mixed = math.isfinite(solarFraction) && math.isfinite(windFraction);
             }
+            bool floor = storm.Factor < 1f && (mixed ? output.BatteryFloor : HasStormBatteryFloor(entity));
             if (!mixed && storm.Factor == 1f && !floor)
             {
                 // Preserve the 1.1 clear-sky split when no separate wind adjustment is in effect.
                 double wind = ratedWind * (double)windFraction * efficiency;
                 if (!math.isfinite(clearSun) || !math.isfinite(efficiency))
                     return (double.NaN, double.NaN, 0, measured);
-                double limit = math.min(ratedSolar, ratedSolar * (double)efficiency * math.saturate(clearSun));
-                double chargeable = math.min(measured, ratedWind + limit);
+                double maximumWind = ratedWind * (double)efficiency;
+                double limit = ForecastSystem.SolarOutput(ratedSolar, efficiency, clearSun);
+                double chargeable = math.min(measured, maximumWind + limit);
                 if (!math.isfinite(wind))
                     return (double.NaN, double.NaN, 0, chargeable);
-                double solar = math.clamp(measured - math.min(wind, ratedWind), 0, limit);
-                return (math.min(measured - solar, ratedWind), solar, 0, chargeable);
+                double solar = math.clamp(measured - math.min(wind, maximumWind), 0, limit);
+                return (math.min(measured - solar, maximumWind), solar, 0, chargeable);
             }
             if (!mixed)
                 // The ordinary fallback limits the entire plant.
                 solarFraction *= storm.Factor;
 
-            double availableSolar = ratedSolar * (double)solarFraction * efficiency;
+            double availableSolar = ForecastSystem.SolarOutput(ratedSolar, efficiency, solarFraction);
             if (!math.isfinite(availableSolar))
                 availableSolar = 0;
-            availableSolar = math.clamp(availableSolar, 0, ratedSolar);
             if (floor || storm.Factor == 0f)
             {
                 double solar = math.min(measured, availableSolar);
@@ -203,6 +324,120 @@ namespace DynamicWindSolar.Systems
             double total = availableWind + availableSolar;
             double scale = total > 0 ? math.min(1, measured / total) : 0;
             return (availableWind * scale, availableSolar * scale, 0, total * scale);
+        }
+
+        private static float SolarProductionEfficiency(DynamicBuffer<Efficiency> buffer, float disabled, bool fullStaff = false)
+        {
+            // PowerPlantAISystem multiplies factors in enum order and resets the production-specific entries.
+            var factors = new FixedList512Bytes<float> { Length = (int)EfficiencyFactor.Count };
+            for (int i = 0; i < factors.Length; i++)
+                factors[i] = 1f;
+            foreach (var factor in buffer)
+                if (factor.m_Factor is not (EfficiencyFactor.MaterialSupply or EfficiencyFactor.WindSpeed or
+                    EfficiencyFactor.WaterDepth or EfficiencyFactor.SunIntensity))
+                    factors[(int)factor.m_Factor] = factor.m_Efficiency;
+            factors[(int)EfficiencyFactor.Disabled] = disabled;
+            if (fullStaff)
+                factors[(int)EfficiencyFactor.NotEnoughEmployees] = 1f;
+
+            float combined = 1f;
+            foreach (float factor in factors)
+                combined *= math.max(0f, factor);
+            return combined > 0f ? math.max(0.01f, RoundedEfficiency(combined, 1f) / 100f) : 0f;
+        }
+
+        internal (float Current, float FullStaff) ReadSolarStaffEfficiencies(Entity entity, float factor, bool protectBattery)
+        {
+            var buffer = EntityManager.GetBuffer<Efficiency>(entity, true);
+            float original = OriginalOutputFactor(entity, ReadDisabledFactor(buffer, out _) ?? 1f);
+            float current = ResolveOutputFactor(entity, buffer, original, factor, protectBattery, out _);
+            float fullStaff = ResolveOutputFactor(entity, buffer, original, factor, protectBattery, out _, fullStaff: true);
+            return (SolarProductionEfficiency(buffer, current), SolarProductionEfficiency(buffer, fullStaff, fullStaff: true));
+        }
+
+        private float ReadFixedSolarEfficiency(Entity entity, float baseline, bool protectBattery)
+        {
+            EntityManager.CompleteDependencyBeforeRO<Efficiency>();
+            var buffer = EntityManager.GetBuffer<Efficiency>(entity, true);
+            float current = ReadDisabledFactor(buffer, out _) ?? 1f;
+            float original = OriginalOutputFactor(entity, current);
+            float fixedFactor = baseline == 1f ? original : ResolveOutputFactor(entity, buffer, original, baseline, protectBattery, out _);
+            if (baseline != 1f && !OutputFactorChanged(buffer, current, fixedFactor))
+                fixedFactor = current;
+            return SolarProductionEfficiency(buffer, fixedFactor);
+        }
+
+        private void RecordTrackerGain(Entity entity, MixedOutput output, int tracked, float fixedEfficiency, float sun)
+        {
+            var buffer = EntityManager.GetBuffer<Efficiency>(entity, true);
+            float trackedEfficiency = SolarProductionEfficiency(buffer, ReadDisabledFactor(buffer, out _) ?? 1f);
+            if (trackedEfficiency <= fixedEfficiency)
+                return;
+
+            int ratedSolar = output.Site.SolarProduction;
+            var wind = new Wind { m_Wind = output.ProductionWind };
+            var rating = new WindPoweredData { m_Production = output.Site.Production, m_MaximumWind = output.Site.Rated };
+            float fixedOutput = PowerPlantAISystem.GetWindProduction(rating, wind, fixedEfficiency).x +
+                ratedSolar * fixedEfficiency * sun;
+            float trackedOutput = PowerPlantAISystem.GetWindProduction(rating, wind, trackedEfficiency).x +
+                ratedSolar * trackedEfficiency * sun;
+            m_TrackerGains[entity] = (ratedSolar, tracked, math.round(trackedOutput) - math.round(fixedOutput));
+        }
+
+        private void InvalidateTrackerGains(Settings settings, bool forProduction = false)
+        {
+            var solarSettings = settings == null ? default : (settings.SunTracking, settings.SnowOnSolarPanels,
+                settings.PassingClouds, settings.SeasonalSunshine,
+                settings.EnhancedSolarLoss ? math.clamp(settings.OvercastSolarLoss, 10, 90) : 0, settings.WeatherFronts);
+            if (forProduction || settings == null || solarSettings != m_TrackerGainSettings)
+                m_TrackerGains.Clear();
+            m_TrackerGainSettings = solarSettings;
+        }
+
+        internal double ReadTrackerGain(Entity entity, int ratedSolar, int tracked) =>
+            m_TrackerGains.TryGetValue(entity, out var gain) && gain.Rated == ratedSolar && gain.Tracked == tracked &&
+            EntityManager.HasComponent<ElectricityBuildingConnection>(entity) && ReadDisconnectionStatus(entity) == null ? gain.Gain : 0;
+
+        internal string ReadDisconnectionStatus(Entity entity)
+        {
+            EntityManager.CompleteDependencyBeforeRO<IconElement>();
+            if (EntityManager.HasBuffer<IconElement>(entity))
+            {
+                var icons = EntityManager.GetBuffer<IconElement>(entity, true);
+                Entity warning = icons.Length > 0 ? m_Weather.HighVoltageWarningPrefab() : Entity.Null;
+                if (warning != Entity.Null)
+                {
+                    EntityManager.CompleteDependencyBeforeRO<PrefabRef>();
+                    foreach (var icon in icons)
+                        if (EntityManager.HasComponent<PrefabRef>(icon.m_Icon) && !EntityManager.HasComponent<Deleted>(icon.m_Icon) &&
+                            EntityManager.GetComponentData<PrefabRef>(icon.m_Icon).m_Prefab == warning)
+                            return Localization.SolarHighVoltageDisconnected;
+                }
+            }
+
+            EntityManager.CompleteDependencyBeforeRO<ElectricityBuildingConnection>();
+            if (EntityManager.HasComponent<ElectricityBuildingConnection>(entity))
+            {
+                Entity edge = EntityManager.GetComponentData<ElectricityBuildingConnection>(entity).m_ProducerEdge;
+                EntityManager.CompleteDependencyBeforeRO<ElectricityFlowEdge>();
+                if (!EntityManager.HasComponent<ElectricityFlowEdge>(edge))
+                    return Localization.SolarDisconnected;
+                var flow = EntityManager.GetComponentData<ElectricityFlowEdge>(edge);
+                if (flow.m_Capacity > 0 && !flow.isDisconnected)
+                    return null;
+                // The solver's flag can outlast the zero-capacity snapshot at dawn.
+                // A producer node with no onward edge cannot supply the network at any capacity.
+                if (EntityManager.HasBuffer<ConnectedFlowEdge>(flow.m_End))
+                {
+                    var edges = EntityManager.GetBuffer<ConnectedFlowEdge>(flow.m_End, true);
+                    foreach (var connected in edges)
+                        if (connected.m_Edge != edge && EntityManager.HasComponent<ElectricityFlowEdge>(connected.m_Edge) &&
+                            !EntityManager.HasComponent<Deleted>(connected.m_Edge))
+                            return null;
+                    return Localization.SolarDisconnected;
+                }
+            }
+            return null;
         }
 
         // Procedural rotor speeds are shared by every instance of a mesh. Object interpolation
@@ -225,7 +460,7 @@ namespace DynamicWindSolar.Systems
                     if (!entry.Value.State.Stopped || m_StormRotorFactors.ContainsKey(entity))
                         continue;
 
-                    bool mixed = m_MixedOutput.ContainsKey(entity);
+                    bool mixed = m_MixedOutput.TryGetValue(entity, out var solar) && solar.Site.SolarProduction > 0;
                     bool battery = m_OutputFactors.TryGetValue(entity, out var output) && output.BatteryFloor;
                     if (!mixed && !battery)
                         continue;

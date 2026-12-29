@@ -13,7 +13,7 @@ namespace DynamicWindSolar
     [SettingsUIShowGroupName(Wind, Turbines, CloudsAndSolar, Costs, Fronts, Forecast, Tips, General, Support)]
     public sealed class Settings : ModSetting
     {
-        internal const string ReleaseVersion = "1.2.0";
+        internal const string ReleaseVersion = "1.3.0";
         internal const string Main = "Main";
         internal const string Wind = "Wind";
         internal const string Turbines = "Turbines";
@@ -106,6 +106,15 @@ namespace DynamicWindSolar
         [SettingsUIDisableByCondition(typeof(Settings), nameof(IsEnhancedSolarLossOff))]
         [SettingsUISlider(min = 10, max = 90, step = 5, unit = Unit.kPercentage)]
         public int OvercastSolarLoss { get; set; }
+
+        [SettingsUISection(Main, CloudsAndSolar)]
+        public bool SunTracking { get; set; }
+
+        [SettingsUISection(Main, CloudsAndSolar)]
+        public bool SnowOnSolarPanels { get; set; }
+
+        [SettingsUISection(Main, CloudsAndSolar)]
+        public bool SolarBatteriesAtNight { get; set; }
 
         [SettingsUISection(Main, Costs)]
         public RunningCostMode RunningCosts { get; set; }
@@ -232,6 +241,9 @@ namespace DynamicWindSolar
             SeasonalSunshine = true;
             EnhancedSolarLoss = true;
             OvercastSolarLoss = 75;
+            SunTracking = true;
+            SnowOnSolarPanels = true;
+            SolarBatteriesAtNight = true;
             RunningCosts = RunningCostMode.Balanced;
             CustomRunningCost = 60;
             WeatherFronts = true;

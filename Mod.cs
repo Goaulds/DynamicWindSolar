@@ -2,6 +2,7 @@ using Colossal.IO.AssetDatabase;
 using DynamicWindSolar.Systems;
 using Game;
 using Game.Modding;
+using Game.Prefabs;
 using Game.SceneFlow;
 using Game.Serialization;
 using Game.Simulation;
@@ -39,24 +40,33 @@ namespace DynamicWindSolar
             s_AppliedSimulationSettings = SimulationSettings(Options);
 
             s_World = updateSystem.World;
+            updateSystem.UpdateBefore<SolarTrackerPrefabSystem, PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
+            s_World.GetOrCreateSystemManaged<SolarTrackerPrefabSystem>().TryRegister();
             updateSystem.UpdateAfter<WindSystemExtension, WindSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<DiagnosticsSystem, WindSystemExtension>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<TurbineSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
-            updateSystem.UpdateAfter<SolarCloudApplySystem, TurbineSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateBefore<RunningCostOwnershipSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<SolarCloudApplySystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<SolarCloudRestoreSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<RunningCostSystem, SolarCloudRestoreSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<RenewableBatterySystem, BatteryAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<StormRotorStopSystem, Game.Rendering.ObjectInterpolateSystem>(SystemUpdatePhase.Rendering);
             updateSystem.UpdateAfter<StormRotorRestoreSystem, Game.Rendering.ObjectInterpolateSystem>(SystemUpdatePhase.Rendering);
-            updateSystem.UpdateBefore<RunningCostOwnershipSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
-            updateSystem.UpdateAfter<RunningCostSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<HazardCloudSuspendSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<HazardCloudRestoreSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<ForecastSystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateAfter<WindShadowTooltipSystem, TempRenewableElectricityProductionTooltipSystem>(SystemUpdatePhase.UITooltip);
             s_World.GetOrCreateSystemManaged<TurbineInfoSection>();
+            s_World.GetOrCreateSystemManaged<SolarInfoSection>();
             updateSystem.UpdateBefore<PreSerialize<WindSystemExtension>>(SystemUpdatePhase.Serialize);
             updateSystem.UpdateBefore<PreSerialize<TurbineSystem>>(SystemUpdatePhase.Serialize);
             updateSystem.UpdateBefore<PreSerialize<RunningCostSystem>>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateBefore<PreSerialize<RenewableBatterySystem>>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateAfter<RenewableBatteryRestoreSystem, SerializerSystem>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateAfter<RenewableBatteryRestoreSystem, SaveGameSystem>(SystemUpdatePhase.MainLoop);
+            updateSystem.UpdateBefore<PreSerialize<SolarTrackerPrefabSystem>, BeginPrefabSerializationSystem>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateAfter<SolarTrackerBoundsRestoreSystem, SerializerSystem>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateAfter<SolarTrackerBoundsRestoreSystem, SaveGameSystem>(SystemUpdatePhase.MainLoop);
             LogSettings();
         }
 
@@ -64,12 +74,14 @@ namespace DynamicWindSolar
         {
             if (s_World == null || !s_World.IsCreated)
                 return;
-            // Settings callbacks can arrive while the save job is still using the cleaned components.
+            // Defer settings changes until the save finishes writing.
             s_SettingsUpdatePending = GetSystem<WindSystemExtension>()?.SaveInProgress == true;
             if (s_SettingsUpdatePending)
                 return;
 
             var cleanup = new Cleanup();
+            if (!Options.SolarBatteriesAtNight)
+                cleanup.Run("battery discharge capacities", () => GetSystem<RenewableBatterySystem>()?.RemoveOverrides());
             object simulationSettings = SimulationSettings(Options);
             if (!Equals(simulationSettings, s_AppliedSimulationSettings))
             {
@@ -94,7 +106,8 @@ namespace DynamicWindSolar
                 settings.WindVariation, settings.WindDirectionRange, settings.HubHeight, settings.StormControl,
                 settings.CutOutWind, settings.RealisticRotorSpeed, settings.WindDependentNoise, settings.SmallTurbineDifferences, settings.LocalGusts,
                 settings.WindShadow, settings.WindShadowStrength, settings.PassingClouds, settings.SeasonalSunshine,
-                settings.EnhancedSolarLoss, settings.OvercastSolarLoss, settings.WeatherFronts, settings.DetailedLogging);
+                settings.EnhancedSolarLoss, settings.OvercastSolarLoss, settings.SunTracking, settings.SnowOnSolarPanels,
+                settings.WeatherFronts, settings.DetailedLogging);
 
         internal static void Notify(NoticeKind kind, string message)
         {
@@ -117,7 +130,9 @@ namespace DynamicWindSolar
                 $"show wind details when placing={settings.ShowWindShadowWhenPlacing}, " +
                 $"passing clouds={settings.PassingClouds}, " +
                 $"seasonal sunshine={settings.SeasonalSunshine}, enhanced solar loss={settings.EnhancedSolarLoss}, " +
-                $"overcast solar loss={settings.OvercastSolarLoss}%, fronts={settings.WeatherFronts}, " +
+                $"overcast solar loss={settings.OvercastSolarLoss}%, sun tracking={settings.SunTracking}, snow on solar panels={settings.SnowOnSolarPanels}, " +
+                $"batteries work without sun or wind={settings.SolarBatteriesAtNight}, " +
+                $"fronts={settings.WeatherFronts}, " +
                 $"running costs={settings.RunningCosts}, custom running cost={settings.CustomRunningCost}%, " +
                 $"notifications={settings.ShowNotifications}, forecast notifications={settings.ForecastNotifications}, " +
                 $"forecast uncertainty={settings.ForecastUncertainty}%, " +
@@ -127,10 +142,12 @@ namespace DynamicWindSolar
         public void OnDispose()
         {
             var cleanup = new Cleanup();
+            cleanup.Run("solar tracker bounds", () => GetSystem<SolarTrackerPrefabSystem>()?.RestoreBounds());
             cleanup.Run("wind shadow notice", () => GetSystem<ForecastSystem>()?.CloseWindShadowNotice());
             cleanup.Run("running costs", () => GetSystem<RunningCostSystem>()?.ApplySettings(null));
             cleanup.Run("weather", () => GetSystem<WindSystemExtension>()?.ApplySettings(null));
             cleanup.Run("turbines", () => GetSystem<TurbineSystem>()?.ApplySettings(null));
+            cleanup.Run("battery discharge capacities", () => GetSystem<RenewableBatterySystem>()?.RemoveOverrides());
             s_World = null;
             s_SettingsUpdatePending = false;
 

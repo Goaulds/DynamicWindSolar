@@ -11,10 +11,10 @@ namespace DynamicWindSolar.Systems
     public partial class TurbineSystem
     {
         private float ResolveOutputFactor(Entity entity, DynamicBuffer<Efficiency> buffer, float original, float factor,
-            bool stormLimited, out bool batteryFloor)
+            bool protectBattery, out bool batteryFloor, bool fullStaff = false)
         {
             float target = original * factor;
-            float floor = stormLimited && factor < 1f ? BatteryEfficiencyFloor(buffer, original, target) : 0f;
+            float floor = protectBattery && factor < 1f ? BatteryEfficiencyFloor(buffer, original, target, fullStaff) : 0f;
             batteryFloor = floor > 0f && HasBattery(entity);
             return batteryFloor ? floor : target;
         }
@@ -30,16 +30,38 @@ namespace DynamicWindSolar.Systems
                 battery.m_Capacity > 0;
         }
 
-        private static float BatteryEfficiencyFloor(DynamicBuffer<Efficiency> buffer, float original, float target)
+        private static float BatteryEfficiencyFloor(DynamicBuffer<Efficiency> buffer, float original, float target, bool fullStaff)
         {
             // The first nonzero rounded percent starts just above 0.5%.
             // Leave enough room for float arithmetic in the game's product of factors.
             const float roundingThreshold = 0.005000005f;
             if (!math.isfinite(original) || original <= 0f)
                 return 0f;
-            float other = OtherEfficiency(buffer);
+            float other = OtherEfficiency(buffer, fullStaff);
             return other > 0f && RoundedEfficiency(original, other) > 0f &&
                 RoundedEfficiency(target, other) == 0f ? math.min(original, roundingThreshold / other) : 0f;
+        }
+
+        internal bool WeatherBlocksBattery(Entity entity, DynamicBuffer<Efficiency> buffer, bool wind)
+        {
+            float current = 1f, withoutWeather = 1f;
+            foreach (var factor in buffer)
+            {
+                float value = factor.m_Efficiency;
+                if (!math.isfinite(value) || value < 0f)
+                    return false;
+
+                current *= value;
+                if (factor.m_Factor == EfficiencyFactor.SunIntensity ||
+                    (wind && factor.m_Factor == EfficiencyFactor.WindSpeed))
+                    continue;
+
+                // Remove only the mod's weather multiplier from Disabled. Keep the underlying building factor.
+                withoutWeather *= factor.m_Factor == EfficiencyFactor.Disabled
+                    ? OriginalOutputFactor(entity, value) : value;
+            }
+            return math.isfinite(withoutWeather) && RoundedEfficiency(withoutWeather, 1f) > 0f &&
+                RoundedEfficiency(current, 1f) == 0f;
         }
 
         internal bool HasStormBatteryFloor(Entity entity) =>

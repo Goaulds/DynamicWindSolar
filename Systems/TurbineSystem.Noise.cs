@@ -140,7 +140,7 @@ namespace DynamicWindSolar.Systems
                 m_NoiseModifiers.Remove(entity);
             m_ReleasedNoiseModifiers.Clear();
 
-            if (failure == null)
+            if (failure == null || retry != null)
                 return;
 
             if (cleanup != null)

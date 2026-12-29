@@ -37,8 +37,11 @@ namespace DynamicWindSolar.Systems
         private float m_HeightMultiplier;
         private int m_RatedWind;
         private int m_RatedSolar;
+        private SolarPanelData? m_Solar;
+        private string m_TrackerStatus;
         private double m_WindOutput;
         private double m_SolarOutput;
+        private double m_TrackerGain;
         private double m_FloorLeak;
         private bool m_StormProtection;
         private int? m_RestartMinute;
@@ -120,7 +123,10 @@ namespace DynamicWindSolar.Systems
             m_WindNow = m_WindFraction = m_FullPowerWind = m_CutOut = m_HubHeight = float.NaN;
             m_HeightMultiplier = 1f;
             m_RatedWind = m_RatedSolar = 0;
+            m_Solar = null;
+            m_TrackerStatus = string.Empty;
             m_WindOutput = m_SolarOutput = double.NaN;
+            m_TrackerGain = double.NaN;
             m_FloorLeak = 0;
             m_StormProtection = false;
             m_ShadowLoss = m_NoiseFactor = float.NaN;
@@ -226,6 +232,13 @@ namespace DynamicWindSolar.Systems
                     m_RatedWind, m_RatedSolar, m_LocalWind.Fraction(m_FullPowerWind), efficiency, storm,
                     m_Weather.CurrentClearSun(), sun);
             }
+            var upgrades = m_Turbines.ReadSolarUpgrades(entity, prefab);
+            m_TrackerStatus = upgrades.Status(settings, m_Turbines.TurbineTrackingEnabled(settings), true, inactive);
+            int tracked = m_Turbines.TrackedAssistRating(settings, upgrades);
+            m_TrackerGain = tracked <= 0 ? double.NaN
+                : inactive ? 0 : m_Turbines.ReadTrackerGain(entity, m_RatedSolar, tracked);
+            m_Solar = m_RatedSolar > 0
+                ? m_Forecast.ReadSolarPanel(entity, m_RatedSolar, efficiency, m_SolarOutput, tracked, true, null, inactive) : null;
 
             (m_Status, m_Reason) = GetStatus(inactive, storm, efficiency);
             if (!inactive && efficiency != 0f && storm.Stopped)
@@ -237,7 +250,7 @@ namespace DynamicWindSolar.Systems
         private (string Status, string Reason) GetStatus(bool inactive, TurbineSystem.StormState storm, float efficiency)
         {
             if (inactive)
-                return ("Switched off", "The building is inactive.");
+                return ("Turned off", "The building is inactive.");
             if (efficiency == 0f)
                 return ("Stopped", "The building cannot generate power.");
             if (storm.Stopped)
@@ -326,8 +339,13 @@ namespace DynamicWindSolar.Systems
             WriteSpeed(writer, "cutOut", m_CutOut);
             WriteSpeed(writer, "restartWind", m_StormProtection ? TurbineSystem.RestartWind(m_CutOut) : float.NaN);
             WriteKnown(writer, "restartMinute", m_RestartMinute ?? double.NaN);
-            WriteKnown(writer, "solarOutput", m_RatedSolar > 0 ? m_SolarOutput / ForecastSystem.UnitsPerMegawatt : double.NaN);
-            WriteKnown(writer, "solarRated", m_RatedSolar > 0 ? m_RatedSolar / ForecastSystem.UnitsPerMegawatt : double.NaN);
+            writer.PropertyName("solar");
+            writer.TypeBegin("DynamicWindSolar.SolarPanelData");
+            SolarPanelData.WriteProperties(writer, m_Solar);
+            writer.TypeEnd();
+            writer.PropertyName("trackerStatus");
+            writer.Write(m_TrackerStatus ?? string.Empty);
+            WriteKnown(writer, "trackerGain", m_TrackerGain / ForecastSystem.UnitsPerMegawatt);
             WriteKnown(writer, "floorLeak", m_FloorLeak > 0 ? m_FloorLeak / ForecastSystem.UnitsPerMegawatt : double.NaN);
 
             WriteKnown(writer, "runningCost", RunningCostSystem.IsActive(Mod.Options)

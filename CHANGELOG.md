@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 (2026-12-29)
+
+- **Night batteries**: charged solar plant batteries can supply power at night. "Batteries work without sun or wind" is on by default.
+- **Solar plant panel**: see status, sun height, cloud loss, snow, output, 24 h average and maximum output, and running cost.
+- **Solar placement help**: preview 24 h average and maximum output.
+- **Advanced Tracking System**: shifts solar plant output from noon to the morning and late afternoon and keeps about the same total over a clear day.
+- **Solar Tracker**: a new ¢3,000 turbine upgrade for Solar Assist. It adds about 25% solar energy over a clear day and never lowers solar output.
+- **Snow on solar panels**: snow cuts solar output by up to 80% and melts or slides off. Tracked panels clear about twice as fast.
+- **Interface**: corrected several texts and moved the wind message beside the wind icon.
+
+**Existing cities**: snow and tracking affect solar output. Turn off "Snow on solar panels" and "Sun tracking" in Options > Clouds and solar to disable both effects.
+
+**Saves**: a purchased Solar Tracker is stored in the city save. Make a backup save before removing the mod.
+
 ## 1.2.0 (2026-12-29)
 
 - **IMPORTANT**: dense wind farms may produce less power. You can turn wind shadow off in Options.

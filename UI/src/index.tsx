@@ -3,11 +3,13 @@ import type { ComponentType } from "react";
 import { ForecastControl } from "./forecast";
 import { WindShadowNotice } from "./wind-shadow-notice";
 import { TurbineInfo } from "./turbine-info";
+import { SolarInfo } from "./solar-info";
 import { withRunningCost } from "./upkeep";
 
 const sectionPath = "game-ui/game/components/selected-info-panel/selected-info-sections/selected-info-sections.tsx";
 const sectionsExport = "selectedInfoSectionComponents";
 const turbineSection = "DynamicWindSolar.Systems.TurbineInfoSection";
+const solarSection = "DynamicWindSolar.Systems.SolarInfoSection";
 const upkeepSection = "Game.UI.InGame.UpkeepSection";
 
 const register: ModRegistrar = (moduleRegistry) => {
@@ -18,6 +20,7 @@ const register: ModRegistrar = (moduleRegistry) => {
         if (!getModule(sectionPath, sectionsExport)) return;
         moduleRegistry.extend(sectionPath, sectionsExport, (components: Record<string, ComponentType<any>>) => {
             components[turbineSection] = TurbineInfo;
+            components[solarSection] = SolarInfo;
             if (components[upkeepSection]) components[upkeepSection] = withRunningCost(components[upkeepSection]);
             return components;
         });

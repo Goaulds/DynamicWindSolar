@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Colossal;
+using DynamicWindSolar.Systems;
 
 namespace DynamicWindSolar
 {
@@ -17,6 +18,22 @@ namespace DynamicWindSolar
         internal const string OutlookAverageShadow = "DynamicWindSolar.TOOLTIP[OutlookAverageShadow]";
         internal const string OutlookMax = "DynamicWindSolar.TOOLTIP[OutlookMax]";
         internal const string OutlookMaxStorm = "DynamicWindSolar.TOOLTIP[OutlookMaxStorm]";
+        internal const string SolarOutlookAverage = "DynamicWindSolar.TOOLTIP[SolarOutlookAverage]";
+        internal const string SolarOutlookMax = "DynamicWindSolar.TOOLTIP[SolarOutlookMax]";
+        internal const string SolarTrackerOutlook = "DynamicWindSolar.TOOLTIP[SolarTrackerOutlook]";
+        internal const string SolarTrackerNeedsAssist = "DynamicWindSolar.TOOLTIP[SolarTrackerNeedsAssist]";
+        private const string Solar = "DynamicWindSolar.SOLAR";
+        internal const string SolarProducing = Solar + "[Producing]";
+        internal const string SolarTurnedOff = Solar + "[TurnedOff]";
+        internal const string SolarHighVoltageDisconnected = Solar + "[HighVoltageDisconnected]";
+        internal const string SolarDisconnected = Solar + "[Disconnected]";
+        internal const string SolarNight = Solar + "[Night]";
+        internal const string SolarHeavyClouds = Solar + "[HeavyClouds]";
+        internal const string TrackerActive = Solar + "[TrackerActive]";
+        internal const string TrackerNeedsAssist = Solar + "[TrackerNeedsAssist]";
+        internal const string TrackerOff = Solar + "[TrackerOff]";
+        internal const string TrackerFailed = Solar + "[TrackerFailed]";
+        internal const string TrackerInactive = Solar + "[TrackerInactive]";
 
         internal const string CompareAverageTip = "Use the daily average to pick a spot. Even a spot with wind shadow can do well.";
         internal const string SpaceRowsTip = "Leave space between turbines and place rows across the usual wind direction.";
@@ -85,9 +102,9 @@ namespace DynamicWindSolar
                     "On by default. Turbines slow the wind for turbines behind them. Solar upgrades continue generating from sunlight and cloud cover."),
                 (nameof(Settings.WindShadowStrength), "Wind shadow strength",
                     "Default is 50%. Higher values increase how much turbines slow the wind behind them."),
-                (nameof(Settings.ShowWindShadowWhenPlacing), "Show wind details when placing",
-                    "On by default. When placing or moving a turbine, preview its average and peak wind and output for the next 24 hours. " +
-                    "With wind shadow on, see its effect on this turbine and on nearby turbines."),
+                (nameof(Settings.ShowWindShadowWhenPlacing), "Show wind and solar details when placing",
+                    "On by default. Preview 24-hour average and maximum output when placing a turbine or solar plant. " +
+                    "The turbine preview also works when moving a turbine and shows wind speed and wind shadow when enabled."),
                 (nameof(Settings.PassingClouds), "Passing clouds",
                     "On by default. Passing clouds vary solar output under partly cloudy skies. The effect fades under clear or fully overcast skies."),
                 (nameof(Settings.SeasonalSunshine), "Seasonal sunshine",
@@ -96,6 +113,14 @@ namespace DynamicWindSolar
                     "On by default. Increases solar losses from cloud cover, including seasonal sunshine, passing clouds and weather fronts."),
                 (nameof(Settings.OvercastSolarLoss), "Solar loss under overcast skies",
                     "Sets the solar output loss at full cloud cover. Default is 75%. The base game uses 10%."),
+                (nameof(Settings.SunTracking), "Sun tracking",
+                    "On by default. Flattens the solar plant upgrade's production curve and enables the turbine's Solar Tracker. " +
+                    "The Solar Tracker gives more power in the morning and evening, never less at noon, and about 25% more over a clear day. It needs Solar Assist. " +
+                    "Purchased Solar Tracker upgrades are stored in city saves."),
+                (nameof(Settings.SnowOnSolarPanels), "Snow on solar panels",
+                    "On by default. Snowfall covers solar panels and reduces their output. Sunlight and warm air clear the panels. An active tracker sheds snow twice as fast. Works even if snow visuals are hidden in the game."),
+                (nameof(Settings.SolarBatteriesAtNight), "Batteries work without sun or wind",
+                    "Base game batteries in solar plants stop at night. This lets them power your city."),
                 (nameof(Settings.RunningCosts), "Running costs",
                     "Balanced is the default. It targets 30% of normal upkeep at zero output and 100% at rated output for wind and solar. " +
                     "Base game keeps the original upkeep. Custom targets a fixed percentage. Fixed upgrade costs can limit the savings."),
@@ -153,6 +178,45 @@ namespace DynamicWindSolar
             yield return new KeyValuePair<string, string>(OutlookAverageShadow, "24 h average: {OUTPUT} MW, {WIND} km/h, shadow {SHADOW}%");
             yield return new KeyValuePair<string, string>(OutlookMax, "24 h max: {OUTPUT} MW, {WIND} km/h");
             yield return new KeyValuePair<string, string>(OutlookMaxStorm, "24 h max: {OUTPUT} MW, {WIND} km/h, storm stop");
+            yield return new KeyValuePair<string, string>(SolarOutlookAverage, "24 h average: {OUTPUT} MW");
+            yield return new KeyValuePair<string, string>(SolarOutlookMax, "24 h maximum: {OUTPUT} MW");
+            yield return new KeyValuePair<string, string>(SolarTrackerOutlook, "Solar 24 h average: {BEFORE} -> {AFTER} MW");
+            yield return new KeyValuePair<string, string>(SolarTrackerNeedsAssist, "Needs Solar Assist");
+            yield return new KeyValuePair<string, string>(SolarProducing, "Producing");
+            yield return new KeyValuePair<string, string>(SolarTurnedOff, "Turned off");
+            yield return new KeyValuePair<string, string>(SolarHighVoltageDisconnected, "No high-voltage connection");
+            yield return new KeyValuePair<string, string>(SolarDisconnected, "Disconnected from the electricity grid");
+            yield return new KeyValuePair<string, string>(SolarNight, "Night");
+            yield return new KeyValuePair<string, string>(SolarHeavyClouds, "Heavy clouds");
+            yield return new KeyValuePair<string, string>(Solar + "[Tracker]", "Sun tracking");
+            yield return new KeyValuePair<string, string>(Solar + "[TrackerGain]", "Tracker gain now");
+            yield return new KeyValuePair<string, string>(TrackerActive, "active");
+            yield return new KeyValuePair<string, string>(TrackerNeedsAssist, "needs Solar Assist");
+            yield return new KeyValuePair<string, string>(TrackerOff, "off in Options");
+            yield return new KeyValuePair<string, string>(TrackerFailed, "disabled after an error");
+            yield return new KeyValuePair<string, string>(TrackerInactive, "inactive");
+            const string tracker = SolarTrackerPrefabSystem.Tracker;
+            const string trackerDescription = "Turns the solar panels toward the sun. More power in the morning and evening, never less at noon, and about 25% more over a clear day. Needs Solar Assist. Sheds snow twice as fast.";
+            yield return new KeyValuePair<string, string>($"Assets.NAME[{tracker}]", "Solar Tracker");
+            yield return new KeyValuePair<string, string>($"Assets.UPGRADE_NAME[{tracker}]", "Solar Tracker");
+            yield return new KeyValuePair<string, string>($"Assets.UPGRADE_DESCRIPTION[{tracker}]", trackerDescription);
+            yield return new KeyValuePair<string, string>($"Assets.DESCRIPTION[{tracker}]", trackerDescription);
+            yield return new KeyValuePair<string, string>(Solar + "[Status]", "Solar status");
+            yield return new KeyValuePair<string, string>(Solar + "[SunHeight]", "Sun height");
+            yield return new KeyValuePair<string, string>(Solar + "[CloudCover]", "Cloud cover");
+            yield return new KeyValuePair<string, string>(Solar + "[SnowCover]", "Snow on panels");
+            yield return new KeyValuePair<string, string>(Solar + "[SnowLoss]", "Output lost to snow");
+            yield return new KeyValuePair<string, string>(Solar + "[CloudLoss]", "Output lost to clouds");
+            yield return new KeyValuePair<string, string>(Solar + "[WorkerLoss]", "Output lost to missing workers");
+            yield return new KeyValuePair<string, string>(Solar + "[Output]", "Solar output");
+            yield return new KeyValuePair<string, string>(Solar + "[Average]", "24 h average");
+            yield return new KeyValuePair<string, string>(Solar + "[Max]", "24 h maximum");
+            yield return new KeyValuePair<string, string>(Solar + "[Panels]", "Solar panels");
+            yield return new KeyValuePair<string, string>(Solar + "[UpgradeAverage]", "Solar 24 h average");
+            yield return new KeyValuePair<string, string>(Solar + "[UpgradeMax]", "Solar 24 h maximum");
+            yield return new KeyValuePair<string, string>(Solar + "[MixedOutputTooltip]",
+                "Estimated from combined output. Solar generation follows sunlight and cloud cover.");
+            yield return new KeyValuePair<string, string>(Solar + "[RunningCost]", "Running cost");
             yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Title]", "IMPORTANT: less wind power");
             yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Intro]", $"Version 1.2 adds wind shadow. Turbines standing behind each other now get less wind.");
             yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Impact]", "In this city right now: {LOSS}");

@@ -3,6 +3,7 @@ import { getModule } from "cs2/modding";
 import type { InfoRowProps, InfoSectionProps } from "cs2/ui";
 import type { ComponentType, PropsWithChildren } from "react";
 import { forecastTime } from "./forecast";
+import { SolarRows, TrackerRow, type SolarData } from "./solar-info";
 import styles from "./turbine-info.module.css";
 
 type Reading = number | null;
@@ -31,8 +32,9 @@ interface TurbineData {
     cutOut?: Reading;
     restartWind?: Reading;
     restartMinute?: Reading;
-    solarOutput?: Reading;
-    solarRated?: Reading;
+    solar: SolarData;
+    trackerStatus: string;
+    trackerGain: Reading;
     floorLeak?: Reading;
     runningCost?: Reading;
     curve: CurveRow[];
@@ -115,9 +117,9 @@ export function TurbineInfo(data: TurbineData) {
 
     if (!Array.isArray(data.curve)) return null;
     const wind = data.windUnknown ? null : data.wind;
-    const mixedOutput = data.solarRated != null && (data.rated ?? 0) > 0;
+    const mixedOutput = data.solar?.rated != null && (data.rated ?? 0) > 0;
     const outputTooltip = mixedOutput
-        ? "Estimated from combined output. Solar generation follows sunlight and cloud cover."
+        ? translate("DynamicWindSolar.SOLAR[MixedOutputTooltip]") ?? undefined
         : undefined;
 
     return (
@@ -145,8 +147,17 @@ export function TurbineInfo(data: TurbineData) {
                 </>
             )}
             <InfoRow left="Turbine height" right={reading(data.hubHeight, 0, " m")} />
-            {data.solarRated != null &&
-                <InfoRow left="Solar output" right={output(data.solarOutput, data.solarRated)} tooltip={outputTooltip} />}
+            {(data.solar?.rated != null || data.trackerStatus) && (
+                <>
+                    <div className={`${styles.heading} ${styles.solarHeading}`}>
+                        {translate("DynamicWindSolar.SOLAR[Panels]") ?? unknown}
+                    </div>
+                    {data.trackerStatus && <TrackerRow status={data.trackerStatus} InfoRow={InfoRow} />}
+                    {data.trackerGain != null && <InfoRow left={translate("DynamicWindSolar.SOLAR[TrackerGain]") ?? "Tracker gain now"}
+                        right={`+${reading(data.trackerGain, 2, " MW")}`} />}
+                    {data.solar?.rated != null && <SolarRows data={data.solar} InfoRow={InfoRow} upgrade outputTooltip={outputTooltip} />}
+                </>
+            )}
             {data.floorLeak != null && <InfoRow left="Battery floor generation"
                 right={data.floorLeak < 0.001 ? "<0.001 MW" : reading(data.floorLeak, 3, " MW")}
                 tooltip="Residual generation from keeping the battery available during storm protection. It is excluded from output-based running costs." />}

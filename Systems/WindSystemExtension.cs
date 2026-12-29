@@ -88,6 +88,8 @@ namespace DynamicWindSolar.Systems
         private SaveGameSystem m_SaveGame;
         private ClimateSystem m_Climate;
         private PlanetarySystem m_Planet;
+        private TimeSystem m_Time;
+        internal SolarTracking Tracking { get; } = new SolarTracking();
         private SimulationSystem m_Simulation;
         private EntityQuery m_ElectricityParameters;
         private readonly SeasonalClimate m_SeasonalClimate = new SeasonalClimate();
@@ -142,16 +144,47 @@ namespace DynamicWindSolar.Systems
 
         internal float CurrentClearSun() => ForecastSystem.ReadCurrentSun(m_Planet);
 
-        internal float CurrentSolarFraction(bool forProduction = false)
+        internal SolarLight CurrentSolarLight(bool tracking)
         {
-            float sun = CurrentClearSun();
+            var (sine, intensity) = ForecastSystem.ReadSolarLight(m_Planet);
+            bool fixedDaylight = SolarTracking.HasFixedDaylight;
+            var k = tracking && !fixedDaylight
+                ? Tracking.Coefficients(math.radians(m_Planet.latitude), m_Planet.dayOfYear, math.frac(m_Time.normalizedTime),
+                    m_Time.daysPerYear, m_Simulation.frameIndex / (double)FramesPerDay, 0)
+                : null;
+            return new SolarLight(math.max(0f, sine ?? 0f), math.saturate(intensity), k, fixedDaylight);
+        }
+
+        internal float CurrentSolarFraction(bool forProduction = false) => ApplySolarCover(CurrentClearSun(), forProduction);
+
+        internal float ReadProductionSunlight()
+        {
+            var (sine, intensity) = ForecastSystem.ReadSolarLight(m_Planet);
+            float transmission = math.lerp(1f, 1f - ReadSolarPenalty(), m_Climate.cloudiness.value);
+            return math.saturate(math.max(0f, sine ?? 0f) * intensity * transmission);
+        }
+
+        internal float ApplySolarCover(float sun, bool forProduction = false)
+        {
             if (sun == 0f)
                 return 0f;
-            m_ElectricityParameters.CompleteDependency();
-            float penalty = m_ElectricityParameters.CalculateEntityCount() == 1
-                ? m_ElectricityParameters.GetSingleton<ElectricityParameterData>().m_CloudinessSolarPenalty : float.NaN;
+            float penalty = ReadSolarPenalty();
             float clouds = forProduction ? m_Climate.cloudiness.value : SolarClouds.Effective;
             return SolarFraction(sun, clouds, penalty);
+        }
+
+        internal float ReadSolarPenalty()
+        {
+            m_ElectricityParameters.CompleteDependency();
+            return m_ElectricityParameters.CalculateEntityCount() == 1
+                ? m_ElectricityParameters.GetSingleton<ElectricityParameterData>().m_CloudinessSolarPenalty : float.NaN;
+        }
+
+        internal Entity HighVoltageWarningPrefab()
+        {
+            m_ElectricityParameters.CompleteDependency();
+            return m_ElectricityParameters.CalculateEntityCount() == 1
+                ? m_ElectricityParameters.GetSingleton<ElectricityParameterData>().m_HighVoltageNotConnectedPrefab : Entity.Null;
         }
 
         internal static float SolarFraction(float sun, float clouds, float penalty) =>
@@ -165,6 +198,7 @@ namespace DynamicWindSolar.Systems
             m_SaveGame = World.GetOrCreateSystemManaged<SaveGameSystem>();
             m_Climate = World.GetOrCreateSystemManaged<ClimateSystem>();
             m_Planet = World.GetOrCreateSystemManaged<PlanetarySystem>();
+            m_Time = World.GetOrCreateSystemManaged<TimeSystem>();
             m_Simulation = World.GetOrCreateSystemManaged<SimulationSystem>();
             m_ElectricityParameters = GetEntityQuery(ComponentType.ReadOnly<ElectricityParameterData>());
         }
@@ -182,6 +216,7 @@ namespace DynamicWindSolar.Systems
             DirectionChange = 0f;
             m_LastWeather = null;
             m_SeasonalClimate.Reset();
+            Tracking.Clear();
 #if TESTCONTROL
             TestControl.Clear();
 #endif
@@ -636,7 +671,8 @@ namespace DynamicWindSolar.Systems
         private void WriteCloudValue(float natural, float effective, bool solarAdjustment)
         {
             m_LastSolarClouds = (natural, effective);
-            if (!math.isfinite(natural) || effective == natural)
+            // With another mod's cloud override the cached value can differ even without an adjustment.
+            if (!math.isfinite(natural) || (effective == natural && effective == m_Climate.cloudiness.value))
                 return;
 
             // PowerPlantAISystem reads the cached cloud value directly.
@@ -931,12 +967,14 @@ namespace DynamicWindSolar.Systems
     {
         private WindSystemExtension m_Weather;
         private PowerPlantAISystem m_PowerPlants;
+        private TurbineSystem m_Turbines;
 
         protected override void OnCreate()
         {
             base.OnCreate();
             m_Weather = World.GetOrCreateSystemManaged<WindSystemExtension>();
             m_PowerPlants = World.GetOrCreateSystemManaged<PowerPlantAISystem>();
+            m_Turbines = World.GetOrCreateSystemManaged<TurbineSystem>();
         }
 
         public override int GetUpdateInterval(SystemUpdatePhase phase) => m_PowerPlants.GetUpdateInterval(phase);
@@ -946,7 +984,19 @@ namespace DynamicWindSolar.Systems
         protected override void OnUpdate()
         {
             if (!m_Weather.SaveInProgress)
-                m_Weather.ReleaseSolarCloudValue();
+            {
+                try
+                {
+                    m_Weather.ReleaseSolarCloudValue();
+                }
+                finally
+                {
+                    m_Turbines.RestoreTrackingFactors();
+                }
+#if TESTCONTROL
+                m_Turbines.PollTrackingLog();
+#endif
+            }
         }
     }
 

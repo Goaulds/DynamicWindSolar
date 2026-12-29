@@ -12,6 +12,8 @@ namespace DynamicWindSolar.Systems
     /// Each version of the file replaces all earlier commands:
     ///   notice                                                    reopen the wind shadow update warning
     ///   auto off                                                  no random fronts
+    ///   snow=0.5                                                  set all panel covers once
+    ///   temp=-2                                                   override live panel temperature at the game's reference height
     ///   front at=now|HH:mm|+hours strength=1.8 turn=120 clouds=0.5 hours=4
     /// </summary>
     internal static class TestControl
@@ -23,6 +25,15 @@ namespace DynamicWindSolar.Systems
         private static uint s_NextSlot = uint.MaxValue;
 
         internal static bool AutomaticFronts { get; private set; } = true;
+        internal static float? Temperature { get; private set; }
+        private static float? s_SnowCover;
+
+        internal static float? TakeSnowCover()
+        {
+            float? cover = s_SnowCover;
+            s_SnowCover = null;
+            return cover;
+        }
 
         internal sealed class UpkeepLog
         {
@@ -67,6 +78,7 @@ namespace DynamicWindSolar.Systems
         {
             s_Fronts.Clear();
             AutomaticFronts = true;
+            Temperature = s_SnowCover = null;
         }
 
         internal static bool TryGetFront(double day, out WeatherModel.Front front)
@@ -108,10 +120,48 @@ namespace DynamicWindSolar.Systems
             }
         }
 
+        // Moves only the clock forward. Batteries, snow and wind stay as they are. Test cities only.
+        private static void JumpToHour(float hour, float timeOfDay)
+        {
+            var entities = Unity.Entities.World.DefaultGameObjectInjectionWorld.EntityManager;
+            using var query = entities.CreateEntityQuery(Unity.Entities.ComponentType.ReadWrite<Game.Common.TimeData>());
+            var time = query.GetSingleton<Game.Common.TimeData>();
+            uint frames = (uint)Mathf.RoundToInt(Mathf.Repeat(hour / 24f - timeOfDay, 1f) * 262144f);
+            if (time.m_FirstFrame >= frames)
+                time.m_FirstFrame -= frames;
+            else
+            {
+                // A city started at frame 0 has no room below it, so its starting time moves instead.
+                int minutes = time.m_StartingHour * 60 + time.m_StartingMinutes + Mathf.RoundToInt(frames / 262144f * 1440f);
+                time.m_StartingMonth += (byte)(minutes / 1440);
+                time.m_StartingHour = (byte)(minutes / 60 % 24);
+                time.m_StartingMinutes = (byte)(minutes % 60);
+            }
+            query.SetSingleton(time);
+            Mod.Log.Info($"Test control | clock moved to {hour:F1} h, {frames} frames ahead");
+        }
+
         private static void Run(string line, double day, float timeOfDay)
         {
             if (line.Length == 0 || line[0] == '#')
                 return;
+
+            if (line.StartsWith("snow=", StringComparison.Ordinal))
+            {
+                s_SnowCover = Mathf.Clamp01(Number(line.Substring(5)));
+                return;
+            }
+            if (line.StartsWith("temp=", StringComparison.Ordinal))
+            {
+                Temperature = Number(line.Substring(5));
+                return;
+            }
+
+            if (line.StartsWith("hour=", StringComparison.Ordinal))
+            {
+                JumpToHour(Number(line.Substring(5)), timeOfDay);
+                return;
+            }
 
             string[] parts = line.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
             if (parts[0] == "auto" && parts.Length == 2 && (parts[1] == "on" || parts[1] == "off"))

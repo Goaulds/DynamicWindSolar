@@ -44,7 +44,7 @@ namespace DynamicWindSolar.Systems
         private void ReleaseMissingSites()
         {
             foreach (var entity in m_OutputFactors.Keys)
-                if (!m_SeenSites.Contains(entity))
+                if (!m_SeenSites.Contains(entity) && !m_TrackedSolarPlants.Contains(entity))
                     m_Releases.Add(entity);
             foreach (var entity in m_Releases)
                 ReleaseOutputFactor(entity);
@@ -77,11 +77,12 @@ namespace DynamicWindSolar.Systems
             foreach (var entity in m_OutputFactors.Keys)
             {
                 float? storm = keepStorm && m_StormLimits.TryGetValue(entity, out var limit) ? limit.State.Factor : null;
-                if (storm.HasValue && m_MixedOutput.TryGetValue(entity, out var mixed))
+                if (storm.HasValue && m_MixedOutput.TryGetValue(entity, out var mixed) && mixed.Site.SolarProduction > 0)
                 {
                     try
                     {
-                        storm = MixedFactor(mixed.Site, mixed.Site.Wind, new TurbineWind(0f, 0f, 0f, 1f), storm.Value, m_MixedSun);
+                        storm = MixedFactor(mixed.Site, mixed.Site.Wind, new TurbineWind(0f, 0f, 0f, 1f),
+                            storm.Value, m_MixedSun, m_MixedSun);
                     }
                     catch (Exception e) when (cleanup != null)
                     {
@@ -91,6 +92,7 @@ namespace DynamicWindSolar.Systems
                 QueueOutputRestoration(entity, reapply: storm.HasValue, storm);
             }
             m_MixedOutput.Clear();
+            m_TrackedSolarPlants.Clear();
             RestoreOutputFactorsAfterSave(cleanup);
         }
 
@@ -134,7 +136,10 @@ namespace DynamicWindSolar.Systems
             if (local || output || noise)
                 EntityManager.CompleteDependencyBeforeRO<InstalledUpgrade>();
             if (output)
+            {
                 EntityManager.CompleteDependencyBeforeRO<SolarPoweredData>();
+                EntityManager.CompleteDependencyBeforeRO<PrefabRef>();
+            }
             if (local)
                 EntityManager.CompleteDependencyBeforeRO<ObjectGeometryData>();
             foreach (var entity in turbines)
