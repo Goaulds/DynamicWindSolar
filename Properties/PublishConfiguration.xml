@@ -1,0 +1,49 @@
+<Publish>
+	<ModId Value="" />
+	<DisplayName Value="Dynamic Wind &amp; Solar" />
+	<ShortDescription Value="Wind that changes, turbines that respond, clouds that matter. Weather now decides how much power your wind and solar plants make." />
+	<LongDescription>
+# Weather decides your power
+
+In the base game the wind never changes, and an overcast sky barely affects solar plants. This mod makes wind and solar behave more like the real thing, so a growing city needs backup power.
+
+## Features
+- **Dynamic wind**: wind varies around the prevailing wind. In Options, 100% keeps the base strength before seasonal and weather adjustments. A direction offset of 0 adds no manual rotation. Seasonal wind and weather can still change direction. Air pollution drifts with the wind.
+- **Seasonal wind and sunshine**: monthly climate averages for the map's location shape prevailing wind and cloud cover for solar plants. Maps without usable coordinates use a generic 12% seasonal variation in wind strength, with no seasonal change to direction or cloud cover. Seasonal wind data: NASA POWER.
+- **Turbine height effect**: taller turbine models experience stronger wind and reach full power at lower map wind speeds. Height is estimated from the model's dimensions.
+- **Weather fronts**: every few days the wind turns, picks up, and brings clouds.
+- The game handles natural disasters independently of the mod's clouds.
+- **Storm protection**: in very high wind turbines throttle back, stop, and restart gradually. The cut-out setting is a percentage of the base turbine model's rated wind speed.
+- **Realistic rotor speed**: rotors no longer spin faster and faster above full power.
+- **Clouds and solar**: overcast skies cut solar output much more, and passing clouds make it fluctuate.
+- **24-hour forecast**: a panel in the top-left corner shows expected wind and solar output, fronts, storm shutdowns and calm periods. See daylight, expected sunshine, and wind at turbine height for each model, even before you build one. Like a real forecast it can be wrong: it is revised every three hours and gets more accurate as the time approaches. You can adjust or turn off the uncertainty.
+- **Turbine details**: select a wind turbine to see its status, current wind, output and full power curve.
+- **Warnings**: short messages announce approaching fronts and storm shutdowns.
+- **Bug report button**: create a local report with settings, weather readings and recent errors from the Support section in Options. Custom asset and mod names may appear in the report.
+
+Configure wind, storm protection, solar cloud effects and warnings in Options.
+
+## Good to know
+- The source code is public for reading. Reuse requires permission from Goaulds.
+- Expect lulls. Plan for backup power, batteries or imports.
+- The mod adds no data of its own to your saves.
+- Rotor speed is adjusted per turbine model, not per building.
+- Storm protection also stops solar panels mounted on an upgraded turbine.
+- The mod icon was made with AI. The screenshots are from the game.
+
+## Support
+This mod is free and will stay free. If you enjoy it, you can support my work on [Ko-fi](https://ko-fi.com/goaulds).
+	</LongDescription>
+	<Thumbnail Value="Properties/Thumbnail.png" />
+	<Screenshot Value="Properties/Screenshots/1-storm-arrives.jpg" />
+	<Screenshot Value="Properties/Screenshots/2-storm-forecast.jpg" />
+	<Screenshot Value="Properties/Screenshots/3-turbine-details.jpg" />
+	<Screenshot Value="Properties/Screenshots/4-storm-shutdown.jpg" />
+	<Screenshot Value="Properties/Screenshots/5-after-the-storm.jpg" />
+	<Tag Value="Code Mod" />
+	<ForumLink Value="" />
+	<ExternalLink Type="kofi" Url="https://ko-fi.com/goaulds" />
+	<ModVersion Value="1.0.0" />
+	<GameVersion Value="1.7.*" />
+	<ChangeLog Value="First release." />
+</Publish>

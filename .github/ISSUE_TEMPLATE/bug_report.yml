@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in Dynamic Wind & Solar does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please create a report file first: **Options > Dynamic Wind & Solar > Support > Create bug report**.
+        If you can, pause the game and create it before you reload the city.
+        The mod uploads nothing by itself. You can read the file before you attach it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can I make it happen?
+      placeholder: |
+        1. Load a city with wind turbines
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does it happen?
+      options: [Every time, Sometimes, Only once]
+    validations:
+      required: true
+  - type: textarea
+    id: since
+    attributes:
+      label: Did it start after a game update, a mod update or a new mod?
+  - type: textarea
+    id: report
+    attributes:
+      label: Report file and screenshots
+      description: Drag the DynamicWindSolar-report file here. If the game crashed, also attach Player.log or Player-prev.log. These game logs can contain your Windows user name.
+    validations:
+      required: true

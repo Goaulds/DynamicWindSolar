@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="A visual guide to wind, solar power and forecasting in Dynamic Wind & Solar 1.0 for Cities: Skylines II.">
+  <title>Dynamic Wind &amp; Solar 1.0 · Goaulds</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ink: #081321;
+      --panel: #101f30;
+      --panel-deep: #0c1929;
+      --line: #2a4054;
+      --text: #f0f6fa;
+      --muted: #b7c8d6;
+      --sky: #70d6f1;
+      --sun: #ffce78;
+      --max: 1120px;
+      font: 100%/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-padding-top: 1.25rem; }
+    body { margin: 0; background: var(--ink); color: var(--text); }
+    img { display: block; width: 100%; height: auto; }
+    a { color: var(--sky); text-underline-offset: .2em; }
+    a:hover { color: var(--sun); }
+    :focus-visible { outline: 3px solid var(--sun); outline-offset: 4px; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    [hidden] { display: none !important; }
+    p, h1, h2, h3, figure, ul, ol, dl, dd { margin: 0; }
+    h1, h2, h3 { line-height: 1.08; letter-spacing: -.035em; text-wrap: balance; }
+    p { max-width: 67ch; }
+    .wrap { width: min(var(--max), calc(100% - 3rem)); margin-inline: auto; }
+    .skip { position: absolute; z-index: 4; top: .7rem; left: 1rem; padding: .6rem 1rem; background: var(--panel); transform: translateY(-160%); }
+    .skip:focus { transform: none; }
+    .top { border-bottom: 1px solid var(--line); background: #0a1623; }
+    .top-inner { display: flex; align-items: center; justify-content: space-between; gap: .75rem 2rem; min-height: 66px; padding-block: .6rem; }
+    .brand { display: flex; align-items: center; gap: .7rem; flex: none; color: var(--text); font-weight: 750; text-decoration: none; }
+    .brand svg { width: 32px; height: 32px; background: #162d40; color: var(--sky); border-radius: 9px; padding: 5px; }
+    nav ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
+    nav a { display: block; color: var(--muted); font-weight: 650; text-decoration: none; padding-block: .35rem; }
+    .hero { display: grid; align-items: center; position: relative; isolation: isolate; min-height: min(660px, 68vw); background: #101f30; }
+    .hero > img, .hero::after { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .hero > img { z-index: -2; object-fit: cover; object-position: center 54%; }
+    .hero::after { content: ""; z-index: -1; background: linear-gradient(90deg, #081321e8 0%, #081321a8 34%, #08132100 73%), linear-gradient(0deg, var(--ink) 0%, #08132100 38%); }
+    .hero-inner { padding-block: 5.5rem; }
+    .eyebrow { color: var(--sky); font-size: .79rem; letter-spacing: .14em; text-transform: uppercase; font-weight: 750; }
+    .hero h1 { font-size: clamp(3rem, 7.4vw, 7.05rem); line-height: .96; letter-spacing: -.078em; margin: .85rem 0 1.2rem; text-wrap: initial; }
+    .hero h1 span { color: var(--sky); }
+    .hero-copy { max-width: 36ch; font-size: clamp(1.04rem, 2vw, 1.38rem); line-height: 1.48; color: #e0eaf2; }
+    .byline { margin-block: 1rem 1.6rem; color: #d3e2ec; font-weight: 650; }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: .65rem; min-height: 46px; border: 1px solid transparent; border-radius: 8px; padding: .5rem .95rem; background: var(--sky); color: #081521; font-weight: 750; text-decoration: none; }
+    .button:hover { color: #081521; background: var(--sun); }
+    .button.secondary { background: transparent; color: var(--text); border-color: #537087; }
+    .button.secondary:hover { border-color: var(--sky); color: var(--sky); }
+    .section { padding-block: clamp(3.2rem, 7vw, 6.5rem); }
+    .section + .section { border-top: 1px solid var(--line); }
+    .section-head { margin-bottom: clamp(1.4rem, 3.2vw, 2.4rem); }
+    .section-head h2, .support h2 { font-size: clamp(2.15rem, 5vw, 3.8rem); margin-block: .38rem .7rem; }
+    .section-head p:last-child:not(.eyebrow) { color: var(--muted); }
+    .split { display: grid; grid-template-columns: minmax(0, .62fr) minmax(0, 1.38fr); gap: clamp(1rem, 4vw, 4rem); align-items: start; }
+    .split .section-head { margin-bottom: 0; }
+    .table-frame { overflow: clip; border: 1px solid var(--line); border-radius: 14px; background: var(--panel-deep); }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    td, th { padding: .7rem .85rem; vertical-align: top; overflow-wrap: anywhere; }
+    thead { background: #172a3d; color: var(--text); }
+    tbody td, tbody th { border-top: 1px solid var(--line); }
+    tbody th { font-weight: 700; }
+    td { color: var(--muted); }
+    .compare { table-layout: fixed; }
+    .compare thead th:first-child { width: 20%; }
+    .compare td:last-child, .options td:nth-child(2) { color: var(--sky); }
+    .flow { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+    .step { display: flex; flex-direction: column; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: clip; }
+    .step img, .step-graphic { width: 100%; min-height: 155px; aspect-ratio: 2 / 1; height: auto; object-fit: cover; }
+    .step img.terrain { object-position: center top; }
+    .step-graphic { background: radial-gradient(ellipse at 75% 100%, #173d53, #0d1d2e 75%); color: var(--sky); display: grid; place-items: center; }
+    .step-graphic svg { width: 76%; max-height: 125px; }
+    .step-copy { padding: 1.1rem 1.1rem 1.3rem; }
+    .step h3 { font-size: 1.22rem; display: flex; align-items: baseline; gap: .6rem; margin-bottom: .65rem; }
+    .step h3 span { color: var(--sky); font: 700 .88rem/1 ui-monospace, Consolas, monospace; }
+    .step p { color: var(--muted); }
+    .step figcaption { padding: .4rem .8rem 0; color: var(--muted); font-size: .86rem; }
+    .curve-card { padding: clamp(1rem, 3vw, 2rem); border: 1px solid #37546a; border-radius: 18px; background: radial-gradient(ellipse at 12% 0, #183247 0, var(--panel) 50%); }
+    .curve-grid { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); align-items: center; gap: clamp(1rem, 3vw, 2rem); }
+    .curve-figure { min-width: 0; }
+    .curve-figure svg { display: block; width: 100%; height: auto; overflow: visible; }
+    .curve-figure svg text { fill: var(--muted); font-family: inherit; font-size: 21px; }
+    .curve-figure svg path, .curve-figure svg line { vector-effect: non-scaling-stroke; }
+    .curve-figure figcaption { color: var(--muted); display: flex; flex-wrap: wrap; gap: .35rem 1.1rem; }
+    .curve-figure figcaption span { display: inline-flex; align-items: center; gap: .48rem; }
+    .line-key { width: 1.35rem; border-top: 3px solid var(--sky); }
+    .line-key.amber { border-color: var(--sun); }
+    .line-key.dashed { border-top-style: dashed; }
+    .curve-tools { background: #0b1828; padding: 1rem; border: 1px solid var(--line); border-radius: 13px; }
+    .curve-readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+    .curve-readings span { display: block; color: var(--muted); font-size: .9rem; }
+    .curve-readings strong { display: block; font-size: clamp(1.45rem, 3.1vw, 2.35rem); line-height: 1.2; letter-spacing: -.05em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .curve-readings strong small { font-size: .8rem; letter-spacing: 0; font-weight: 650; }
+    .state { display: inline-block; margin-block: .8rem 1rem; padding: .13rem .7rem; border: 1px solid #326076; border-radius: 999px; background: #142e42; color: var(--sky); font-weight: 700; }
+    .state[data-storm="true"] { border-color: #82633b; background: #3a2a19; color: var(--sun); }
+    .slider-label { display: block; margin-bottom: .2rem; font-weight: 700; }
+    input[type="range"] { display: block; width: 100%; min-height: 34px; margin: 0; accent-color: var(--sky); cursor: pointer; }
+    .range-limits { display: flex; justify-content: space-between; color: var(--muted); font-size: .875rem; }
+    .reset { margin-top: .8rem; }
+    .restart-control { margin-top: .8rem; border-top: 1px solid var(--line); padding-top: .75rem; }
+    .thresholds { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-block: 1.55rem 1rem; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .thresholds div { padding: .65rem .6rem; }
+    .thresholds div + div { border-left: 1px solid var(--line); }
+    .thresholds dt { font-weight: 700; }
+    .thresholds dd { color: var(--sun); }
+    .thresholds div:first-child dd { color: var(--sky); }
+    .curve-note { color: var(--muted); }
+    .curve-note + .curve-note { margin-top: .6rem; }
+    .forecast-intro { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 1.5rem; gap: 1rem; }
+    .info { border: 1px solid var(--line); border-radius: 13px; background: var(--panel); padding: 1rem 1.2rem; }
+    .info h3 { margin-bottom: .65rem; font-size: 1.27rem; }
+    .info p, .info ul { color: var(--muted); }
+    .info p + p { margin-top: .6rem; }
+    .info ul { padding-left: 1.2rem; }
+    .info li + li { margin-top: .3rem; }
+    .blue { color: var(--sky); }
+    .amber-text { color: var(--sun); }
+    .tour { display: grid; grid-template-columns: minmax(0, .96fr) minmax(0, 1.04fr); align-items: start; gap: clamp(1.2rem, 4vw, 3.4rem); padding: clamp(.85rem, 3.2vw, 2rem); background: var(--panel-deep); border: 1px solid var(--line); border-radius: 18px; }
+    .tour-figure { width: 100%; max-width: 440px; justify-self: center; }
+    .tour-figure figcaption { margin-top: .55rem; color: var(--muted); font-size: .875rem; }
+    .panel-shot { position: relative; overflow: clip; border-radius: 9px; }
+    .pin, .tour-list li::before { display: grid; place-items: center; color: #091626; background: var(--sun); border: 1px solid #091626; border-radius: 50%; width: 1.65rem; height: 1.65rem; font-size: .84rem; font-weight: 800; line-height: 1; }
+    .pin { position: absolute; left: var(--x); top: var(--y); transform: translate(-50%, -50%); box-shadow: 0 0 0 2px #091626b5; }
+    .tour h3 { font-size: clamp(1.35rem, 2.7vw, 2rem); margin-bottom: .75rem; }
+    .tour-list { list-style: none; padding: 0; counter-reset: tour; }
+    .tour-list li { position: relative; counter-increment: tour; padding: .67rem 0 .67rem 2.3rem; color: var(--muted); border-bottom: 1px solid var(--line); }
+    .tour-list li::before { position: absolute; content: counter(tour); top: .67rem; left: 0; }
+    .tour-list strong { color: var(--text); display: block; }
+    .storm-photo { margin-top: 1.3rem; }
+    .storm-photo img { border-radius: 8px; border: 1px solid var(--line); }
+    .storm-photo figcaption { margin-top: .5rem; color: var(--muted); font-size: .9rem; }
+    .options { table-layout: fixed; }
+    .options thead th:first-child { width: 47%; }
+    .options thead th:nth-child(2) { width: 17%; }
+    .options .group th { color: var(--sun); background: #112235; padding-block: .6rem; }
+    .step-size { white-space: nowrap; }
+    .compat { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+    .faq { border-top: 1px solid var(--line); }
+    details { border-bottom: 1px solid var(--line); }
+    summary { cursor: pointer; padding: .8rem .35rem; font-weight: 750; }
+    summary::marker { color: var(--sky); }
+    details p { padding: 0 .35rem .9rem 1.5rem; color: var(--muted); }
+    .support { display: flex; justify-content: space-between; align-items: center; gap: 1.25rem 3rem; padding: clamp(1.2rem, 4vw, 2.5rem); border-radius: 16px; border: 1px solid #3d5970; background: linear-gradient(115deg, #163147, #111e30 70%); }
+    .support h2 { font-size: clamp(1.75rem, 3.8vw, 2.7rem); margin-top: 0; }
+    .support .button { flex: none; background: var(--sun); }
+    .support .button:hover { background: var(--sky); }
+    footer { border-top: 1px solid var(--line); padding-block: 1.5rem 2rem; color: var(--muted); }
+    footer p { max-width: 88ch; margin-top: .5rem; font-size: .9rem; }
+    footer strong { color: var(--text); }
+    @media (max-width: 950px) {
+      .hero { min-height: 530px; }
+      .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .split { grid-template-columns: 1fr; }
+      .split .section-head { margin-bottom: .45rem; }
+    }
+    @media (max-width: 730px) {
+      .wrap { width: calc(100% - 2rem); }
+      .top-inner { flex-wrap: wrap; gap: .25rem 1rem; }
+      nav ul { gap: 0 1rem; }
+      .hero { min-height: 575px; align-items: end; }
+      .hero-inner { padding-block: 9rem 2.4rem; }
+      .hero > img { object-position: 95% center; }
+      .hero::after { background: linear-gradient(0deg, var(--ink) 0%, #081321de 27%, #0813217a 65%, #08132116 100%); }
+      .hero h1 { font-size: clamp(3.35rem, 10.1vw, 5.3rem); }
+      .curve-grid, .forecast-intro, .tour, .compat { grid-template-columns: 1fr; }
+      .curve-figure svg text { font-size: 26px; }
+      .thresholds { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .thresholds div:nth-child(3) { border-left: 0; }
+      .thresholds div:nth-child(n+3) { border-top: 1px solid var(--line); }
+      .support { align-items: start; flex-direction: column; }
+    }
+    @media (max-width: 460px) {
+      .top-inner nav { width: 100%; }
+      nav ul { column-gap: .4rem; justify-content: space-between; }
+      .flow { grid-template-columns: 1fr; }
+      td, th { padding: .55rem .42rem; }
+      .compare thead th:first-child { width: 22%; }
+      .options thead th:first-child { width: 47%; }
+      .options thead th:nth-child(2) { width: 22%; }
+      .pin { width: 1.35rem; height: 1.35rem; font-size: .75rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
+    }
+  </style>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="brand" href="#top">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+          <path d="M2 8h13a2.5 2.5 0 1 0-2.5-2.5M2 12h17.5a2.5 2.5 0 1 1-2.5 2.5M2 16h8.5a2.5 2.5 0 1 1-2.5 2.5"/>
+        </svg>
+        Dynamic Wind &amp; Solar
+      </a>
+      <nav aria-label="Page sections">
+        <ul>
+          <li><a href="#how">How it works</a></li>
+          <li><a href="#curve">Power curve</a></li>
+          <li><a href="#forecast">Forecast</a></li>
+          <li><a href="#settings">Settings</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="page-title">
+      <img src="img/art-hero.jpg" alt="" width="1672" height="941" fetchpriority="high">
+      <div class="wrap hero-inner">
+        <p class="eyebrow">Cities: Skylines II mod · v1.0</p>
+        <h1 id="page-title">Dynamic Wind<br><span>&amp; Solar</span></h1>
+        <p class="hero-copy">Changing winds, passing clouds and storms shape how much power your city can generate.</p>
+        <p class="byline">By Goaulds</p>
+        <a class="button" href="#curve">Try the power curve <span aria-hidden="true">↓</span></a>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <section class="section split" aria-labelledby="changes-title">
+        <div class="section-head">
+          <h2 id="changes-title">What changes?</h2>
+        </div>
+        <div class="table-frame">
+          <table class="compare" aria-labelledby="changes-title">
+            <thead><tr><th scope="col">System</th><th scope="col">Base game</th><th scope="col">With the mod</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Wind</th><td>The game supplies the local wind map.</td><td>Seasons, gusts and fronts change its speed and direction.</td></tr>
+              <tr><th scope="row">Turbines</th><td>Local wind and the asset determine wind output.</td><td>Model height shifts rated speed. High winds can throttle or stop each turbine.</td></tr>
+              <tr><th scope="row">Solar</th><td>Daylight and cloud cover affect production.</td><td>Passing clouds vary output. The default cloud penalty is 75% under full overcast.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="section" id="how" aria-labelledby="how-title">
+        <div class="section-head">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how-title">From weather to city power</h2>
+        </div>
+        <ol class="flow">
+          <li class="step">
+            <img src="img/art-seasons.jpg" alt="The same solar valley in spring, summer, autumn and winter">
+            <div class="step-copy"><h3><span aria-hidden="true">01</span> Map wind and seasons</h3>
+              <p>The mod scales and turns the game’s wind map. Local differences in wind strength still matter. Monthly climate data shapes wind strength and direction where the map has usable coordinates. Gusts and fronts add shorter changes.</p></div>
+          </li>
+          <li class="step">
+            <img class="terrain" src="img/art-terrain.jpg" alt="Two wind turbines at different elevations on a ridge and in a valley">
+            <div class="step-copy"><h3><span aria-hidden="true">02</span> Height and terrain</h3>
+              <p>Pick a site using the local wind map. Taller models can reach full power at lower map wind speeds. The mod uses the model’s top point to estimate turbine height.</p></div>
+          </li>
+          <li class="step">
+            <div class="step-graphic" aria-hidden="true">
+              <svg viewBox="0 0 280 116" fill="none">
+                <path d="M21 25H261M21 60H261M21 94H261M21 25V94H261" stroke="#42627a" stroke-width="1"/>
+                <path d="M21 94C69 94 105 85 146 31L151 25H202C215 25 218 91 234 94H261" stroke="currentColor" stroke-width="3"/>
+                <circle cx="151" cy="25" r="5" fill="#70d6f1"/><circle cx="234" cy="94" r="5" fill="#ffce78"/>
+              </svg>
+            </div>
+            <div class="step-copy"><h3><span aria-hidden="true">03</span> Each turbine’s output</h3>
+              <p>Wind is read at each turbine’s position. Below full-power speed, the wind contribution grows with the cube of that speed ratio. Building efficiency also affects the MW you see.</p></div>
+          </li>
+          <li class="step">
+            <img src="img/art-storm.jpg" alt="A dark rain front arriving at a wind farm">
+            <div class="step-copy"><h3><span aria-hidden="true">04</span> Storm protection</h3>
+              <p>Very strong wind reduces output, then stops the turbine at cut-out. Wind must fall further before it can restart. The limit also applies to solar panels mounted on the turbine.</p></div>
+          </li>
+          <li class="step">
+            <img src="img/art-clouds.jpg" alt="Passing clouds cast broad shadows over a solar farm">
+            <div class="step-copy"><h3><span aria-hidden="true">05</span> Clouds, daylight and solar</h3>
+              <p>Sunlight sets the production available to solar plants. Seasonal cloud patterns and fronts affect how much sunlight gets through. Passing clouds move output up and down under partly cloudy skies.</p></div>
+          </li>
+          <li class="step">
+            <figure>
+              <img src="img/shot-storm-ahead.jpg" alt="Game view of a wind farm beside the city while a weather-front forecast is open" width="1920" height="1080">
+              <figcaption>In game, a front is forecast over a city with a wind farm.</figcaption>
+            </figure>
+            <div class="step-copy"><h3><span aria-hidden="true">06</span> City power</h3>
+              <p>The forecast adds up available wind and solar generation in MW. Use the hourly outlook to plan for a lull or shutdown. Batteries, imports or other plants can cover a shortfall.</p></div>
+          </li>
+        </ol>
+      </section>
+
+      <section class="section" id="curve" aria-labelledby="curve-title">
+        <div class="section-head">
+          <p class="eyebrow">Interactive example</p>
+          <h2 id="curve-title">One turbine, from calm to cut-out</h2>
+          <p>A turbine rated at 45 km/h, with default storm settings, no rotor upgrade and 100% building efficiency.</p>
+        </div>
+        <div class="curve-card">
+          <div class="curve-grid">
+            <figure class="curve-figure">
+              <svg id="power-plot" viewBox="0 0 640 316" role="img" aria-labelledby="plot-title plot-desc">
+                <title id="plot-title">Wind speed and turbine output</title>
+                <desc id="plot-desc">Output rises cubically to 100 percent at 45 kilometres per hour, stays there to 81, then falls smoothly to zero at 90. A stopped turbine stays at zero until the wind falls below 76.5.</desc>
+                <rect x="70" y="34" width="540" height="212" rx="8" fill="#091726"/>
+                <g id="plot-zones"></g>
+                <path d="M70 34H610M70 87H610M70 140H610M70 193H610M70 246H610" stroke="#375266" fill="none"/>
+                <g id="plot-ticks"></g>
+                <g text-anchor="end">
+                  <text x="60" y="41">100%</text><text x="60" y="147">50%</text><text x="60" y="253">0%</text>
+                </g>
+                <text x="340" y="309" text-anchor="middle">Wind speed (km/h)</text>
+                <path id="plot-fill" fill="#70d6f1" opacity=".12"></path>
+                <path id="plot-running" fill="none" stroke="#70d6f1" stroke-width="3" stroke-linecap="round"></path>
+                <path id="plot-storm" fill="none" stroke="#ffce78" stroke-width="3" stroke-linecap="round"></path>
+                <path id="plot-held" fill="none" stroke="#ffce78" stroke-width="2.5" stroke-dasharray="4 5"></path>
+                <line id="plot-guide" y1="34" y2="246" stroke="#ebf6ff" stroke-width="1" stroke-dasharray="3 4" opacity=".65"></line>
+                <circle id="plot-dot" r="8" fill="#70d6f1" stroke="#081321" stroke-width="3"></circle>
+              </svg>
+              <figcaption>
+                <span><i class="line-key" aria-hidden="true"></i> Wind output</span>
+                <span><i class="line-key amber" aria-hidden="true"></i> Storm protection</span>
+                <span><i class="line-key amber dashed" aria-hidden="true"></i> Held at zero after shutdown</span>
+              </figcaption>
+            </figure>
+            <div class="curve-tools">
+              <div class="curve-readings">
+                <div><span>Wind speed</span><strong><b id="speed-readout">30</b> <small>km/h</small></strong></div>
+                <div><span>Output</span><strong id="output-readout">29.6%</strong></div>
+              </div>
+              <p class="state" id="curve-state" aria-live="polite">Light wind · running</p>
+              <label class="slider-label" for="wind-speed">Set wind speed</label>
+              <input id="wind-speed" type="range" min="0" max="110" step=".5" value="30" aria-describedby="hysteresis">
+              <div class="range-limits" aria-hidden="true"><span>0 km/h</span><span>110 km/h</span></div>
+              <div class="restart-control" id="restart-control" hidden>
+                <label class="slider-label" for="restart-progress">Restart progress</label>
+                <input id="restart-progress" type="range" min="0" max="100" step="1" value="0">
+                <div class="range-limits" aria-hidden="true"><span>Start</span><span>Fully recovered</span></div>
+              </div>
+              <button class="button secondary reset" id="reset-curve" type="button">Reset example</button>
+              <noscript><p>Enable JavaScript to move the curve and try the restart.</p></noscript>
+            </div>
+          </div>
+          <dl class="thresholds">
+            <div><dt>Full power</dt><dd>45 km/h</dd></div>
+            <div><dt>Throttle starts</dt><dd>81 km/h</dd></div>
+            <div><dt>Cut-out</dt><dd>90 km/h</dd></div>
+            <div><dt>Restarts below</dt><dd>76.5 km/h</dd></div>
+          </dl>
+          <p class="curve-note" id="hysteresis"><strong>Try the restart.</strong> Raise the wind to 90 km/h, then lower it. The turbine stays stopped until the wind falls below 76.5 km/h. This gap is called hysteresis. Move the restart slider to step through the 14.4-game-minute ramp.</p>
+          <p class="curve-note">Cut-out defaults to 200% of the base model’s rated wind. Throttling starts at 90% of cut-out, and restart requires wind below 85% of cut-out. A rotor upgrade can change full-power speed separately.</p>
+        </div>
+      </section>
+
+      <section class="section" id="forecast" aria-labelledby="forecast-title">
+        <div class="section-head">
+          <p class="eyebrow">In-game forecast</p>
+          <h2 id="forecast-title">Read the next 24 hours</h2>
+          <p>Open the wind icon in the top-left corner to see how much wind and solar power may be available over the next day.</p>
+        </div>
+        <div class="forecast-intro">
+          <article class="info">
+            <h3>Read the chart</h3>
+            <p><strong class="blue">Blue</strong> is wind power and <strong class="amber-text">orange</strong> is solar power. The stacks are hourly snapshots in MW. The km/h row shows map wind speed. Check <strong>Wind at turbine height</strong> for model-specific speeds.</p>
+            <p>A pale-blue stripe marks a weather front. An orange warning stripe marks predicted storm shutdowns, even when they happen between hourly readings.</p>
+          </article>
+          <article class="info">
+            <h3>What uncertainty changes</h3>
+            <p>A new forecast run starts every 3 game hours. Predictions further ahead can vary more. The setting changes estimated wind, direction, cloud cover and front timing or strength.</p>
+            <p><strong>50%</strong> is the default strength of the forecast error. <strong>0%</strong> removes that added error. Actual weather is independent of the setting. The solar bars still skip passing-cloud fluctuations.</p>
+          </article>
+        </div>
+        <div class="tour">
+          <figure class="tour-figure">
+            <div class="panel-shot">
+              <img src="img/panel-storm-ahead.png" alt="Forecast panel with an approaching-front notice, stacked wind and solar chart, alerts and turbine model rows" width="860" height="1772">
+              <span class="pin" aria-hidden="true" style="--x: 74%; --y: 11.9%">1</span>
+              <span class="pin" aria-hidden="true" style="--x: 74%; --y: 24.2%">2</span>
+              <span class="pin" aria-hidden="true" style="--x: 43%; --y: 28.5%">3</span>
+              <span class="pin" aria-hidden="true" style="--x: 59%; --y: 32.1%">4</span>
+              <span class="pin" aria-hidden="true" style="--x: 26%; --y: 57.6%">5</span>
+              <span class="pin" aria-hidden="true" style="--x: 40%; --y: 80%">6</span>
+            </div>
+            <figcaption>Game screenshot. A front notice is open above the forecast. <a href="img/panel-storm-ahead.png">Open the forecast crop</a>.</figcaption>
+          </figure>
+          <div>
+            <h3>Forecast panel tour</h3>
+            <ol class="tour-list">
+              <li><strong>Update times</strong> See when this forecast was issued and when the next run starts.</li>
+              <li><strong>Current conditions and daylight</strong> Check wind, cloud cover and available MW. The daylight row shows the sunrise and sunset estimate and typical sunshine when available.</li>
+              <li><strong>Next 24 hours</strong> Read the blue wind and orange solar stacks against the MW scale. Read wind speed under the chart.</li>
+              <li><strong>Event stripes</strong> The orange stripe here flags storm shutdowns. The pale-blue sections show the front.</li>
+              <li><strong>Alerts</strong> Find the expected timing of a front, storm shutdown or low output. Storm alerts can list how many turbines could stop at once.</li>
+              <li><strong>Wind turbines</strong> Compare current and rated MW, the forecast range and status by model. Scroll further in game for wind at turbine height, including models you have yet to build.</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="turbine" aria-labelledby="turbine-title">
+        <div class="section-head">
+          <p class="eyebrow">Building details</p>
+          <h2 id="turbine-title">Inspect an individual turbine</h2>
+          <p>Select a wind turbine to find its local wind, available output, storm thresholds and power curve.</p>
+        </div>
+        <div class="tour">
+          <figure class="tour-figure">
+            <div class="panel-shot">
+              <img src="img/panel-turbine-panel.png" alt="Running Wind Turbine panel showing 67.8 km/h, 100% wind efficiency, 7.5 MW wind output and a 90.0 km/h cut-out" width="920" height="1772">
+              <span class="pin" aria-hidden="true" style="--x: 47%; --y: 61.4%">1</span>
+              <span class="pin" aria-hidden="true" style="--x: 47%; --y: 65.2%">2</span>
+              <span class="pin" aria-hidden="true" style="--x: 47%; --y: 71.8%">3</span>
+              <span class="pin" aria-hidden="true" style="--x: 47%; --y: 78.5%">4</span>
+              <span class="pin" aria-hidden="true" style="--x: 47%; --y: 91.8%">5</span>
+            </div>
+            <figcaption>Game screenshot. This turbine is running, and the budget tooltip is open. <a href="img/shot-turbine-panel.jpg">Open the full screenshot</a>.</figcaption>
+          </figure>
+          <div>
+            <h3>Turbine panel tour</h3>
+            <ol class="tour-list">
+              <li><strong>Turbine status</strong> Check whether it is running, limited or stopped. A stopped turbine can also show a forecast restart when one is available.</li>
+              <li><strong>Wind at turbine height and wind efficiency</strong> The speed is local to this turbine. Wind efficiency shows the wind contribution before storm and building factors.</li>
+              <li><strong>Wind output</strong> Available MW and rated MW are shown together. Here the budget bonus raises output to 7.5 MW against a 6.0 MW rating.</li>
+              <li><strong>Full power and storm thresholds</strong> These rows show full-power speed, start of throttling, cut-out and the speed wind must drop below to restart.</li>
+              <li><strong>Power curve</strong> The table shows output at sample speeds and highlights the row closest to the current wind. Scroll to see the rest.</li>
+            </ol>
+            <figure class="storm-photo">
+              <img src="img/shot-storm-stopped.jpg" alt="In-game wind farm with the panel open for a turbine stopped by storm protection" width="1920" height="1080">
+              <figcaption>In this run, 67.9 km/h exceeds the selected turbine’s 67.5 km/h cut-out. Wind output is 0 MW. <a href="img/panel-storm-stopped.png">View the stopped panel up close</a>.</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="section split" id="settings" aria-labelledby="settings-title">
+        <div class="section-head">
+          <p class="eyebrow">Options</p>
+          <h2 id="settings-title">Tune the weather</h2>
+          <p>Open Options → Dynamic Wind &amp; Solar. The table shows the default for each adjustable setting.</p>
+        </div>
+        <div class="table-frame">
+          <table class="options" aria-labelledby="settings-title">
+            <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Range or choices</th></tr></thead>
+            <tbody>
+              <tr class="group"><th colspan="3" scope="rowgroup">Wind</th></tr>
+              <tr><th scope="row">Dynamic wind</th><td>On</td><td>On / Off</td></tr>
+              <tr><th scope="row">Prevailing wind strength</th><td>100%</td><td>25–200% <span class="step-size">by 5</span></td></tr>
+              <tr><th scope="row">Prevailing wind direction offset</th><td>0°</td><td>−180° to 180° <span class="step-size">by 10°</span></td></tr>
+              <tr><th scope="row">Seasonal wind</th><td>On</td><td>On / Off</td></tr>
+              <tr><th scope="row">Wind speed variation</th><td>60%</td><td>10–100% <span class="step-size">by 5</span></td></tr>
+              <tr><th scope="row">Wind direction range</th><td>120°</td><td>0–180° <span class="step-size">by 10°</span></td></tr>
+            </tbody>
+            <tbody>
+              <tr class="group"><th colspan="3" scope="rowgroup">Turbines</th></tr>
+              <tr><th scope="row">Turbine height effect</th><td>On</td><td>On / Off</td></tr>
+              <tr><th scope="row">Storm protection</th><td>On</td><td>On / Off</td></tr>
+              <tr><th scope="row">Cut-out wind speed</th><td>200%</td><td>150–300% <span class="step-size">by 5</span></td></tr>
+              <tr><th scope="row">Realistic rotor speed</th><td>On</td><td>On / Off</td></tr>
+            </tbody>
+            <tbody>
+              <tr class="group"><th colspan="3" scope="rowgroup">Clouds and solar</th></tr>
+              <tr><th scope="row">Passing clouds</th><td>On</td><td>On / Off</td></tr>
+              <tr><th scope="row">Seasonal sunshine</th><td>On</td><td>On / Off</td></tr>
+              <tr><th scope="row">Stronger cloud effect</th><td>On</td><td>On / Off</td></tr>
+              <tr><th scope="row">Solar loss under overcast skies</th><td>75%</td><td>10–90% <span class="step-size">by 5</span></td></tr>
+            </tbody>
+            <tbody>
+              <tr class="group"><th colspan="3" scope="rowgroup">Weather fronts</th></tr>
+              <tr><th scope="row">Weather fronts</th><td>On</td><td>On / Off</td></tr>
+            </tbody>
+            <tbody>
+              <tr class="group"><th colspan="3" scope="rowgroup">Forecast</th></tr>
+              <tr><th scope="row">Forecast notifications</th><td>On</td><td>On / Off</td></tr>
+              <tr><th scope="row">Forecast uncertainty</th><td>50%</td><td>0–100% <span class="step-size">by 10</span></td></tr>
+            </tbody>
+            <tbody>
+              <tr class="group"><th colspan="3" scope="rowgroup">General</th></tr>
+              <tr><th scope="row">Weather notifications</th><td>On</td><td>On / Off</td></tr>
+            </tbody>
+            <tbody>
+              <tr class="group"><th colspan="3" scope="rowgroup">Support</th></tr>
+              <tr><th scope="row">Detailed logging</th><td>Off</td><td>On / Off</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="section" id="compatibility" aria-labelledby="compatibility-title">
+        <div class="section-head"><h2 id="compatibility-title">Compatibility, saves and limits</h2></div>
+        <div class="compat">
+          <article class="info">
+            <h3>Game and other mods</h3>
+            <p>The configured game version is <strong>1.7.*</strong>. Mods that change the same wind map, cloud or solar settings, turbine thresholds, rotor animation or building efficiency can conflict.</p>
+          </article>
+          <article class="info">
+            <h3>Save files</h3>
+            <p>The mod stores its settings separately and adds no data of its own to a save. It attempts to remove live storm limits and cloud overrides before serialization. After loading, storm stops are worked out again from the current wind. A turbine just below its cut-out may restart early.</p>
+          </article>
+          <article class="info">
+            <h3>Disasters and rotor animation</h3>
+            <p>Natural disasters stay with the base game. Turbines do not react to tornadoes in 1.0. Rotor animation uses average wind across turbines of the same model, while storm protection uses the local wind at each turbine.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section split" id="faq" aria-labelledby="faq-title">
+        <div class="section-head"><h2 id="faq-title">FAQ</h2></div>
+        <div class="faq">
+          <details>
+            <summary>Why did my turbine stay stopped after the wind eased?</summary>
+            <p>It needs wind below 85% of its cut-out speed. Once it crosses that threshold, output ramps back up. Check <strong>Restarts below</strong> in the turbine panel.</p>
+          </details>
+          <details>
+            <summary>Can I keep a stronger prevailing wind with gusts turned off?</summary>
+            <p>Yes. <strong>Prevailing wind strength</strong> and the direction offset still apply when <strong>Dynamic wind</strong> is off. Seasonal wind and weather fronts have their own switches.</p>
+          </details>
+          <details>
+            <summary>What if my map has no usable coordinates?</summary>
+            <p>Seasonal wind uses a generic strength cycle of ±12%. This fallback adds zero seasonal direction or cloud adjustment.</p>
+          </details>
+          <details>
+            <summary>How can I report a problem?</summary>
+            <p>Choose <strong>Create bug report</strong> under Support in the mod settings. It writes a local text file and opens its folder. Review the report before sharing. It can contain custom asset and mod names.</p>
+          </details>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="support-title">
+        <div class="support">
+          <div><h2 id="support-title">Support Goaulds</h2><p>If you’d like to support my work on Dynamic Wind &amp; Solar, you can contribute on Ko-fi.</p></div>
+          <a class="button" href="https://ko-fi.com/goaulds">Support on Ko-fi <span aria-hidden="true">↗</span></a>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <div class="wrap">
+      <strong>Dynamic Wind &amp; Solar</strong>
+      <p>Copyright © 2026 Goaulds. All rights reserved. The licence permits personal use of the published mod and reading the source. Copying, modifying, redistributing, re-uploading or reusing the mod or source requires Goaulds’s prior written permission, which may be requested through the mod’s Paradox Mods page. Third-party components keep their own licences. The mod and source are provided as is, without warranty. The author is not liable for damage arising from their use.</p>
+      <p>Illustrations are AI-generated. Screenshots are from the game.</p>
+    </div>
+  </footer>
+  <script>
+    (() => {
+      const byId = id => document.getElementById(id);
+      const speedSlider = byId("wind-speed");
+      const restartSlider = byId("restart-progress");
+      const restartControl = byId("restart-control");
+      const stateLabel = byId("curve-state");
+      const rated = 45;
+      const cutOut = rated * 2;
+      const throttleStart = cutOut * 0.90;
+      const restartBelow = cutOut * 0.85;
+      const maxWind = Number(speedSlider.max);
+      const initialWind = Number(speedSlider.defaultValue);
+      const x = wind => 70 + 540 * wind / maxWind;
+      const y = fraction => 246 - 212 * fraction;
+      const saturate = value => Math.min(1, Math.max(0, value));
+      const stormFactor = wind => {
+        const t = saturate((wind - throttleStart) / (cutOut - throttleStart));
+        return 1 - t * t * (3 - 2 * t);
+      };
+      const windFraction = wind => saturate(wind / rated) ** 3;
+      const outputAt = wind => windFraction(wind) * stormFactor(wind);
+      const drawPath = (start, end) => {
+        const count = Math.ceil((end - start) * 2);
+        const points = Array.from({ length: count + 1 }, (_, index) => {
+          const wind = start + (end - start) * index / count;
+          return x(wind).toFixed(2) + " " + y(outputAt(wind)).toFixed(2);
+        });
+        return "M" + points.join(" L");
+      };
+
+      byId("plot-running").setAttribute("d", drawPath(0, throttleStart));
+      byId("plot-storm").setAttribute("d", drawPath(throttleStart, maxWind));
+      byId("plot-fill").setAttribute("d", drawPath(0, cutOut) + " L" + x(0) + " " + y(0) + " Z");
+      byId("plot-held").setAttribute("d", "M" + x(restartBelow) + " " + y(0) + " H" + x(cutOut));
+      const svgElement = (name, attributes, parent) => {
+        const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+        Object.entries(attributes).forEach(([key, value]) => node.setAttribute(key, value));
+        parent.append(node);
+        return node;
+      };
+      const zones = byId("plot-zones");
+      svgElement("rect", { x: x(throttleStart), y: 34, width: x(cutOut) - x(throttleStart), height: 212, fill: "#ffce78", opacity: ".09" }, zones);
+      svgElement("rect", { x: x(cutOut), y: 34, width: x(maxWind) - x(cutOut), height: 212, fill: "#ff9a5c", opacity: ".14" }, zones);
+      const ticks = byId("plot-ticks");
+      for (const speed of [0, 25, 50, 75, 100]) {
+        svgElement("line", { x1: x(speed), x2: x(speed), y1: 246, y2: 254, stroke: "#567185" }, ticks);
+        svgElement("text", { x: x(speed), y: 279, "text-anchor": "middle" }, ticks).textContent = speed;
+      }
+
+      let stopped = false;
+      let restarting = false;
+      function render() {
+        const wind = Number(speedSlider.value);
+        const progress = Number(restartSlider.value) / 100;
+        const factor = stopped ? 0 : Math.min(stormFactor(wind), restarting ? progress : 1);
+        const output = windFraction(wind) * factor;
+        let state = "Full power · running";
+        if (stopped) state = "Stopped by storm protection";
+        else if (restarting) state = "Restarting";
+        else if (factor < 1) state = "Throttling";
+        else if (wind < rated) state = "Light wind · running";
+        if (stateLabel.textContent !== state) stateLabel.textContent = state;
+        stateLabel.dataset.storm = String(stopped || restarting || factor < 1);
+        byId("speed-readout").textContent = String(wind);
+        const percentage = (output * 100).toFixed(1);
+        byId("output-readout").textContent = percentage + "%";
+        speedSlider.setAttribute("aria-valuetext", wind + " kilometres per hour, " + percentage + " percent output");
+        restartSlider.setAttribute("aria-valuetext", restartSlider.value + " percent through restart, " + percentage + " percent output");
+        const dot = byId("plot-dot");
+        dot.setAttribute("cx", x(wind));
+        dot.setAttribute("cy", y(output));
+        dot.setAttribute("fill", stateLabel.dataset.storm === "true" ? "#ffce78" : "#70d6f1");
+        byId("plot-guide").setAttribute("x1", x(wind));
+        byId("plot-guide").setAttribute("x2", x(wind));
+        restartControl.hidden = !restarting && Number(restartSlider.value) !== 100;
+        restartSlider.setAttribute("aria-disabled", restarting ? "false" : "true");
+      }
+      speedSlider.addEventListener("input", () => {
+        const wind = Number(speedSlider.value);
+        if (wind >= cutOut) {
+          stopped = true;
+          restarting = false;
+          restartSlider.value = 0;
+        } else if (stopped && wind < restartBelow) {
+          stopped = false;
+          restarting = true;
+          restartSlider.value = 0;
+        } else if (!restarting) {
+          restartSlider.value = 0;
+        }
+        render();
+      });
+      restartSlider.addEventListener("input", () => {
+        if (!restarting) restartSlider.value = 100;
+        else if (Number(restartSlider.value) === 100) restarting = false;
+        render();
+      });
+      byId("reset-curve").addEventListener("click", () => {
+        stopped = false;
+        restarting = false;
+        speedSlider.value = initialWind;
+        restartSlider.value = 0;
+        render();
+        speedSlider.focus();
+      });
+      render();
+    })();
+  </script>
+</body>
+</html>

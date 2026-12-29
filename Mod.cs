@@ -1,0 +1,121 @@
+using Colossal.IO.AssetDatabase;
+using DynamicWindSolar.Systems;
+using Game;
+using Game.Modding;
+using Game.SceneFlow;
+using Game.Serialization;
+using Game.Simulation;
+using Unity.Entities;
+
+namespace DynamicWindSolar
+{
+    public sealed class Mod : IMod
+    {
+        internal const string Name = "Dynamic Wind & Solar";
+        internal static readonly SupportLog Log = new SupportLog();
+
+        private static World s_World;
+        private static object s_AppliedSimulationSettings;
+        private Localization m_Localization;
+
+        internal static Settings Options { get; private set; }
+
+        internal static T GetSystem<T>() where T : ComponentSystemBase =>
+            s_World != null && s_World.IsCreated ? s_World.GetExistingSystemManaged<T>() : null;
+
+        public void OnLoad(UpdateSystem updateSystem)
+        {
+            Log.Info($"{Name} {Settings.ReleaseVersion} loaded.");
+
+            Options = new Settings(this);
+            Options.RegisterInOptionsUI();
+            m_Localization = new Localization(Options);
+            var localizationManager = GameManager.instance.localizationManager;
+            foreach (var locale in localizationManager.GetSupportedLocales())
+                localizationManager.AddSource(locale, m_Localization);
+            AssetDatabase.global.LoadSettings(nameof(DynamicWindSolar), Options, new Settings(this));
+            s_AppliedSimulationSettings = SimulationSettings(Options);
+
+            s_World = updateSystem.World;
+            updateSystem.UpdateAfter<WindSystemExtension, WindSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<DiagnosticsSystem, WindSystemExtension>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateBefore<TurbineSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<SolarCloudRestoreSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateBefore<HazardCloudSuspendSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAfter<HazardCloudRestoreSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAt<ForecastSystem>(SystemUpdatePhase.UIUpdate);
+            s_World.GetOrCreateSystemManaged<TurbineInfoSection>();
+            updateSystem.UpdateBefore<PreSerialize<WindSystemExtension>>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateBefore<PreSerialize<TurbineSystem>>(SystemUpdatePhase.Serialize);
+            LogSettings();
+        }
+
+        internal static void SettingsChanged()
+        {
+            if (s_World == null || !s_World.IsCreated)
+                return;
+
+            object simulationSettings = SimulationSettings(Options);
+            if (!Equals(simulationSettings, s_AppliedSimulationSettings))
+            {
+                s_World.GetExistingSystemManaged<WindSystemExtension>()?.ApplySettings(Options);
+                s_World.GetExistingSystemManaged<TurbineSystem>()?.ApplySettings(Options);
+                s_AppliedSimulationSettings = simulationSettings;
+            }
+            s_World.GetExistingSystemManaged<ForecastSystem>()?.ApplySettings(Options);
+            LogSettings();
+        }
+
+        private static object SimulationSettings(Settings settings) =>
+            (settings.DynamicWind, settings.WindStrength, settings.PrevailingDirectionOffset, settings.SeasonalWind,
+                settings.WindVariation, settings.WindDirectionRange, settings.HubHeight, settings.StormControl,
+                settings.CutOutWind, settings.RealisticRotorSpeed, settings.PassingClouds, settings.SeasonalSunshine,
+                settings.EnhancedSolarLoss, settings.OvercastSolarLoss, settings.WeatherFronts, settings.DetailedLogging);
+
+        internal static void Notify(NoticeKind kind, string message)
+        {
+            if (Options?.DetailedLogging == true)
+                Log.Info($"Notice | {ForecastSystem.NoticeTitle(kind)}: {message}");
+            if (s_World != null && s_World.IsCreated)
+                s_World.GetExistingSystemManaged<ForecastSystem>()?.ShowNotice(kind, message);
+        }
+
+        private static void LogSettings()
+        {
+            var settings = Options;
+            Log.Info($"Settings changed | Dynamic wind={settings.DynamicWind}, prevailing strength={settings.WindStrength}%, " +
+                $"prevailing offset={settings.PrevailingDirectionOffset} degrees, seasonal wind={settings.SeasonalWind}, " +
+                $"variation={settings.WindVariation}%, direction range={settings.WindDirectionRange} degrees, " +
+                $"hub height={settings.HubHeight}, storm control={settings.StormControl}, cut-out={settings.CutOutWind}%, " +
+                $"realistic rotor speed={settings.RealisticRotorSpeed}, passing clouds={settings.PassingClouds}, " +
+                $"seasonal sunshine={settings.SeasonalSunshine}, enhanced solar loss={settings.EnhancedSolarLoss}, " +
+                $"overcast solar loss={settings.OvercastSolarLoss}%, fronts={settings.WeatherFronts}, " +
+                $"notifications={settings.ShowNotifications}, forecast notifications={settings.ForecastNotifications}, " +
+                $"forecast uncertainty={settings.ForecastUncertainty}%, " +
+                $"detailed logging={settings.DetailedLogging}.");
+        }
+
+        public void OnDispose()
+        {
+            if (s_World != null && s_World.IsCreated)
+            {
+                s_World.GetExistingSystemManaged<WindSystemExtension>()?.ApplySettings(null);
+                s_World.GetExistingSystemManaged<TurbineSystem>()?.ApplySettings(null);
+            }
+            s_World = null;
+
+            if (Options != null)
+            {
+                Options.UnregisterInOptionsUI();
+                Options = null;
+            }
+            if (m_Localization != null)
+            {
+                var localizationManager = GameManager.instance.localizationManager;
+                foreach (var locale in localizationManager.GetSupportedLocales())
+                    localizationManager.RemoveSource(locale, m_Localization);
+                m_Localization = null;
+            }
+        }
+    }
+}

@@ -1,0 +1,82 @@
+.reason,
+.curve {
+    padding: 2rem 8rem 5rem 8rem;
+    font-size: 12rem;
+}
+
+.reason,
+.header {
+    color: #c0d0da;
+}
+
+.curve {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.heading {
+    margin-bottom: 4rem;
+    font-size: 14rem;
+    font-weight: bold;
+}
+
+.header,
+.row,
+.current {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    min-height: 17rem;
+    padding: 1rem 4rem;
+}
+
+.current {
+    background-color: #37546a;
+    color: #ffffff;
+    font-weight: bold;
+}
+
+.wind {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex: 0 0 38%;
+    white-space: nowrap;
+}
+
+.marker {
+    width: 12rem;
+    flex-shrink: 0;
+    color: #a9e3ff;
+    font-size: 9rem;
+}
+
+.efficiency {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    flex: 0 0 34%;
+    min-width: 0rem;
+}
+
+.power {
+    display: flex;
+    flex-direction: row;
+    justify-content: flex-end;
+    flex: 1 1 0rem;
+    white-space: nowrap;
+}
+
+.track {
+    display: block;
+    width: 90%;
+    height: 2rem;
+    margin-top: 1rem;
+    background-color: #5d7788;
+}
+
+.bar {
+    display: block;
+    height: 2rem;
+    background-color: #a9e3ff;
+}

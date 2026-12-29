@@ -1,0 +1,321 @@
+using System;
+using System.Collections.Generic;
+using Colossal.UI.Binding;
+using Game.Buildings;
+using Game.Prefabs;
+using Game.Simulation;
+using Game.UI.InGame;
+using Unity.Entities;
+using Unity.Mathematics;
+using Transform = Game.Objects.Transform;
+
+namespace DynamicWindSolar.Systems
+{
+    public partial class TurbineInfoSection : InfoSectionBase
+    {
+        private const double RefreshSeconds = 1.0;
+        private const int CurveRows = 8;
+
+        private readonly List<float> m_CurveSpeeds = new List<float>(CurveRows);
+        private WindSystem m_Wind;
+        private SimulationSystem m_Simulation;
+        private PlanetarySystem m_Planet;
+        private TurbineSystem m_Turbines;
+        private ForecastSystem m_Forecast;
+        private double m_NextRefresh;
+        private string m_Status;
+        private string m_Reason;
+        private float m_WindNow;
+        private float m_WindFraction;
+        private float m_FullPowerWind;
+        private float m_CutOut;
+        private float m_HubHeight;
+        private float m_HeightMultiplier;
+        private int m_RatedWind;
+        private int m_RatedSolar;
+        private double m_WindOutput;
+        private double m_SolarOutput;
+        private bool m_StormProtection;
+        private int? m_RestartMinute;
+        private Entity m_LastLogged;
+        private Entity m_LastSelected;
+        private Entity m_LastWritten;
+
+        protected override string group => nameof(TurbineInfoSection);
+        protected override bool displayForOutsideConnections => true;
+        protected override bool displayForUpgrades => true;
+
+        protected override void OnCreate()
+        {
+            base.OnCreate();
+            m_Wind = World.GetOrCreateSystemManaged<WindSystem>();
+            m_Simulation = World.GetOrCreateSystemManaged<SimulationSystem>();
+            m_Planet = World.GetOrCreateSystemManaged<PlanetarySystem>();
+            m_Turbines = World.GetOrCreateSystemManaged<TurbineSystem>();
+            m_Forecast = World.GetOrCreateSystemManaged<ForecastSystem>();
+            World.GetOrCreateSystemManaged<SelectedInfoUISystem>().AddMiddleSection(this);
+        }
+
+        protected override void OnPreUpdate()
+        {
+            if (FeatureFailures.Disabled(Feature.TurbinePanel))
+                return;
+            try
+            {
+                RefreshSelection();
+            }
+            catch (Exception e)
+            {
+                DisableSection(e);
+            }
+        }
+
+        private void RefreshSelection()
+        {
+            if (m_LastSelected != selectedEntity)
+            {
+                m_LastSelected = selectedEntity;
+                if (Mod.Options?.DetailedLogging == true && selectedEntity != Entity.Null)
+                    Mod.Log.Info($"Selected | entity={selectedEntity.Index}, prefab={selectedPrefab.Index}, " +
+                        $"building={EntityManager.HasComponent<Building>(selectedEntity)}, " +
+                        $"wind={EntityManager.HasComponent<WindPoweredData>(selectedPrefab)}, construction={UnderConstruction}, " +
+                        $"destroyed={Destroyed}, outside={OutsideConnection}, upgrade={Upgrade}");
+            }
+            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
+            if (now >= m_NextRefresh && IsSelectedTurbine())
+            {
+                m_NextRefresh = now + RefreshSeconds;
+                RequestUpdate();
+            }
+        }
+
+        private bool IsSelectedTurbine() =>
+            EntityManager.HasComponent<Building>(selectedEntity) &&
+            EntityManager.HasComponent<WindPoweredData>(selectedPrefab);
+
+        protected override void OnUpdate()
+        {
+            if (FeatureFailures.Disabled(Feature.TurbinePanel))
+                return;
+            try
+            {
+                visible = IsSelectedTurbine() && !UnderConstruction && !Destroyed;
+            }
+            catch (Exception e)
+            {
+                DisableSection(e);
+            }
+        }
+
+        protected override void Reset()
+        {
+            visible = false;
+            m_Status = "Unknown";
+            m_Reason = null;
+            m_WindNow = m_WindFraction = m_FullPowerWind = m_CutOut = m_HubHeight = float.NaN;
+            m_HeightMultiplier = 1f;
+            m_RatedWind = m_RatedSolar = 0;
+            m_WindOutput = m_SolarOutput = double.NaN;
+            m_StormProtection = false;
+            m_RestartMinute = null;
+            m_CurveSpeeds.Clear();
+        }
+
+        protected override void OnProcess()
+        {
+            if (FeatureFailures.Disabled(Feature.TurbinePanel))
+                return;
+            try
+            {
+                ReadTurbine();
+            }
+            catch (Exception e)
+            {
+                DisableSection(e);
+            }
+        }
+
+        private void DisableSection(Exception exception)
+        {
+            Reset();
+            if (FeatureFailures.Record(Feature.TurbinePanel, exception))
+                FeatureFailures.Notify(Feature.TurbinePanel);
+        }
+
+        private void ReadTurbine()
+        {
+            m_NextRefresh = UnityEngine.Time.realtimeSinceStartupAsDouble + RefreshSeconds;
+            Entity entity = selectedEntity;
+            Entity prefab = selectedPrefab;
+            var settings = Mod.Options;
+
+            EntityManager.CompleteDependencyBeforeRO<PrefabRef>();
+            EntityManager.CompleteDependencyBeforeRO<InstalledUpgrade>();
+            EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
+            EntityManager.CompleteDependencyBeforeRO<SolarPoweredData>();
+            EntityManager.CompleteDependencyBeforeRO<ObjectGeometryData>();
+            EntityManager.CompleteDependencyBeforeRO<Building>();
+            EntityManager.CompleteDependencyBeforeRO<Efficiency>();
+            EntityManager.CompleteDependencyBeforeRO<ElectricityProducer>();
+            EntityManager.CompleteDependencyBeforeRO<Transform>();
+
+            TryGetComponentWithUpgrades(entity, prefab, out WindPoweredData windData);
+            TryGetComponentWithUpgrades(entity, prefab, out SolarPoweredData solarData);
+            m_RatedWind = math.max(0, windData.m_Production);
+            m_RatedSolar = math.max(0, solarData.m_Production);
+            m_FullPowerWind = windData.m_MaximumWind > 0f ? windData.m_MaximumWind : float.NaN;
+            m_HubHeight = TurbineSystem.ReadHubHeight(EntityManager, prefab);
+            m_HeightMultiplier = TurbineSystem.HubHeightMultiplier(m_HubHeight, settings?.HubHeight == true);
+            if (EntityManager.HasComponent<Transform>(entity))
+            {
+                var position = EntityManager.GetComponentData<Transform>(entity).m_Position;
+                m_WindNow = WindSystemExtension.MeasureWind(position, WindSystemExtension.ReadWindMap(m_Wind));
+            }
+            m_WindFraction = TurbineSystem.WindFraction(m_WindNow, m_FullPowerWind);
+
+            m_StormProtection = settings?.StormControl == true && !FeatureFailures.Disabled(Feature.Storm);
+            var storm = m_StormProtection ? m_Turbines.GetStormState(entity) : TurbineSystem.StormState.Running;
+            if (m_StormProtection)
+            {
+                float cutOut = TurbineSystem.CutOutWind(EntityManager.GetComponentData<WindPoweredData>(prefab), settings);
+                if (math.isfinite(cutOut) && cutOut > 0f)
+                    m_CutOut = cutOut;
+            }
+
+            bool inactive = BuildingUtils.CheckOption(EntityManager.GetComponentData<Building>(entity), BuildingOption.Inactive);
+            float efficiency = ForecastSystem.ReadEfficiency(EntityManager, entity, inactive, m_Turbines);
+            if (inactive || storm.Stopped || efficiency == 0f)
+                m_WindOutput = m_SolarOutput = 0;
+            else if (EntityManager.HasComponent<ElectricityProducer>(entity))
+            {
+                var producer = EntityManager.GetComponentData<ElectricityProducer>(entity);
+                float sun = m_RatedSolar > 0 ? ForecastSystem.ReadCurrentSun(m_Planet) : 0f;
+                (m_WindOutput, m_SolarOutput) = ForecastSystem.CurrentOutput(producer, m_RatedWind, m_RatedSolar,
+                    m_WindFraction, efficiency, storm.Factor, sun);
+            }
+
+            (m_Status, m_Reason) = GetStatus(inactive, storm, efficiency);
+            if (!inactive && efficiency != 0f && storm.Stopped)
+                m_RestartMinute = m_Forecast.GetRestartMinute(entity, m_Simulation.frameIndex);
+            BuildCurve();
+            LogSelection();
+        }
+
+        private (string Status, string Reason) GetStatus(bool inactive, TurbineSystem.StormState storm, float efficiency)
+        {
+            if (inactive)
+                return ("Switched off", "The building is inactive.");
+            if (efficiency == 0f)
+                return ("Stopped", "Building conditions are preventing output.");
+            if (storm.Stopped)
+                return ("Stopped by storm protection", "Waiting for wind to fall below restart speed.");
+            if (storm.RestartFrame.HasValue)
+                return ("Restarting", "Output is ramping back up.");
+            if (storm.Factor < 1f)
+                return ("Throttled by storm protection", "High wind is limiting output.");
+            if (efficiency < 1f)
+                return ("Reduced efficiency", "Building conditions are limiting output.");
+            if (!math.isfinite(m_WindFraction) || !math.isfinite(efficiency))
+                return ("Unknown", "Current operating conditions are unavailable.");
+            if (m_WindFraction < 1f)
+                return ("Light wind", "Wind is below full-power speed.");
+            return ("Running", null);
+        }
+
+        private void LogSelection()
+        {
+            if (m_LastLogged == selectedEntity || Mod.Options?.DetailedLogging != true)
+                return;
+            m_LastLogged = selectedEntity;
+            Mod.Log.Info($"Turbine panel | entity={selectedEntity.Index}, visible={visible}, status={m_Status}, " +
+                $"wind={m_WindNow}, rated wind={m_RatedWind}, rated solar={m_RatedSolar}, output={m_WindOutput}, rows={m_CurveSpeeds.Count}");
+        }
+
+        private void BuildCurve()
+        {
+            if (!math.isfinite(m_FullPowerWind))
+                return;
+
+            float start = 10f / WindSystemExtension.ToKilometresPerHour(1f);
+            bool hasCutOut = math.isfinite(m_CutOut);
+            float end = hasCutOut ? m_CutOut : math.max(start, m_FullPowerWind) * 1.25f;
+            if (end <= start)
+                start = end * 0.1f;
+            AddCurveSpeed(start);
+            AddCurveSpeed(m_FullPowerWind);
+            AddCurveSpeed(end);
+            if (hasCutOut)
+                AddCurveSpeed(TurbineSystem.ThrottleStart(m_CutOut));
+
+            int interior = CurveRows - m_CurveSpeeds.Count;
+            for (int i = 1; i <= interior; i++)
+                AddCurveSpeed(math.lerp(start, end, i / (interior + 1f)));
+            m_CurveSpeeds.Sort();
+        }
+
+        private void AddCurveSpeed(float speed)
+        {
+            if (!m_CurveSpeeds.Contains(speed))
+                m_CurveSpeeds.Add(speed);
+        }
+
+        public override void OnWriteProperties(IJsonWriter writer)
+        {
+            if (m_LastWritten != selectedEntity)
+            {
+                m_LastWritten = selectedEntity;
+                if (Mod.Options?.DetailedLogging == true)
+                    Mod.Log.Info($"Turbine panel sent to the UI | entity={selectedEntity.Index}, status={m_Status}");
+            }
+            // The game's UI remembers the shape of each written type. Every property must therefore be written every time,
+            // in the same order, with null for a missing value; a varying set of properties can crash the game.
+            writer.PropertyName("status");
+            writer.Write(m_Status);
+            writer.PropertyName("reason");
+            writer.Write(m_Reason ?? string.Empty);
+            writer.PropertyName("windUnknown");
+            writer.Write(!math.isfinite(m_WindNow));
+            WriteSpeed(writer, "wind", m_WindNow);
+            WriteKnown(writer, "windEfficiency", m_WindFraction * 100f);
+            WriteKnown(writer, "output", m_WindOutput / ForecastSystem.UnitsPerMegawatt);
+            WriteKnown(writer, "rated", m_RatedWind / ForecastSystem.UnitsPerMegawatt);
+            WriteSpeed(writer, "fullPower", m_FullPowerWind);
+            WriteKnown(writer, "hubHeight", m_HubHeight);
+            writer.PropertyName("stormProtection");
+            writer.Write(m_StormProtection);
+            WriteSpeed(writer, "throttleStart", m_StormProtection ? TurbineSystem.ThrottleStart(m_CutOut) : float.NaN);
+            WriteSpeed(writer, "cutOut", m_CutOut);
+            WriteSpeed(writer, "restartWind", m_StormProtection ? TurbineSystem.RestartWind(m_CutOut) : float.NaN);
+            WriteKnown(writer, "restartMinute", m_RestartMinute ?? double.NaN);
+            WriteKnown(writer, "solarOutput", m_RatedSolar > 0 ? m_SolarOutput / ForecastSystem.UnitsPerMegawatt : double.NaN);
+            WriteKnown(writer, "solarRated", m_RatedSolar > 0 ? m_RatedSolar / ForecastSystem.UnitsPerMegawatt : double.NaN);
+
+            writer.PropertyName("curve");
+            writer.ArrayBegin((uint)m_CurveSpeeds.Count);
+            foreach (float speed in m_CurveSpeeds)
+            {
+                float fraction = TurbineSystem.WindFraction(speed, m_FullPowerWind);
+                if (math.isfinite(m_CutOut))
+                    fraction *= TurbineSystem.StormThrottle(speed, m_CutOut);
+                writer.TypeBegin("DynamicWindSolar.TurbineCurveRow");
+                WriteSpeed(writer, "wind", speed);
+                WriteKnown(writer, "efficiency", fraction * 100f);
+                WriteKnown(writer, "output", fraction * m_RatedWind / ForecastSystem.UnitsPerMegawatt);
+                writer.TypeEnd();
+            }
+            writer.ArrayEnd();
+        }
+
+        private void WriteSpeed(IJsonWriter writer, string name, float speed) =>
+            WriteKnown(writer, name, WindSystemExtension.ToKilometresPerHour(speed * m_HeightMultiplier));
+
+        private static void WriteKnown(IJsonWriter writer, string name, double value)
+        {
+            writer.PropertyName(name);
+            if (math.isfinite(value))
+                writer.Write(value);
+            else
+                writer.WriteNull();
+        }
+    }
+}
