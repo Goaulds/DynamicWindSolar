@@ -13,7 +13,7 @@ namespace DynamicWindSolar
     [SettingsUIShowGroupName(Wind, Turbines, CloudsAndSolar, Costs, Fronts, Forecast, Tips, General, Support)]
     public sealed class Settings : ModSetting
     {
-        internal const string ReleaseVersion = "1.3.0";
+        internal const string ReleaseVersion = "1.4.0";
         internal const string Main = "Main";
         internal const string Wind = "Wind";
         internal const string Turbines = "Turbines";
@@ -93,6 +93,9 @@ namespace DynamicWindSolar
         // Keep the existing settings key for players who changed the placement toggle.
         public bool ShowWindShadowWhenPlacing { get; set; }
 
+        [SettingsUISection(Main, Turbines)]
+        public bool ShowWindMapWhilePlacingTurbines { get; set; }
+
         [SettingsUISection(Main, CloudsAndSolar)]
         public bool PassingClouds { get; set; }
 
@@ -132,6 +135,12 @@ namespace DynamicWindSolar
 
         [SettingsUISection(Main, Forecast)]
         public bool ForecastNotifications { get; set; }
+
+        [SettingsUISection(Main, Forecast)]
+        public bool SmartWarnings { get; set; }
+
+        [SettingsUIHidden]
+        public bool ForecastDetailsOpen { get; set; }
 
         [SettingsUISection(Main, Forecast)]
         [SettingsUISlider(min = 0, max = 100, step = 10, unit = Unit.kPercentage)]
@@ -237,6 +246,7 @@ namespace DynamicWindSolar
             WindShadow = true;
             WindShadowStrength = 50;
             ShowWindShadowWhenPlacing = true;
+            ShowWindMapWhilePlacingTurbines = true;
             PassingClouds = true;
             SeasonalSunshine = true;
             EnhancedSolarLoss = true;
@@ -249,6 +259,8 @@ namespace DynamicWindSolar
             WeatherFronts = true;
             ShowNotifications = true;
             ForecastNotifications = true;
+            SmartWarnings = true;
+            ForecastDetailsOpen = false;
             ForecastUncertainty = 50;
             DetailedLogging = false;
         }

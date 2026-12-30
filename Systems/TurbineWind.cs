@@ -171,6 +171,12 @@ namespace DynamicWindSolar.Systems
         internal void Begin() => m_Candidates.Clear();
         internal void Add(Site site) => m_Candidates.Add(site);
 
+        internal void AddMapSource(Site site)
+        {
+            IndexSource(site, m_Sites.Count);
+            m_Sites.Add(site);
+        }
+
         internal void Clear()
         {
             m_Candidates.Clear();
@@ -256,11 +262,7 @@ namespace DynamicWindSolar.Systems
                 var site = m_Candidates[i];
                 if (site.Diameter <= 0f)
                     continue;
-                int2 cell = Cell(site.Position.xz);
-                if (!m_Grid.TryGetValue(cell, out var occupants))
-                    m_Grid.Add(cell, occupants = new List<int>());
-                occupants.Add(i);
-                m_MaxReach = math.max(m_MaxReach, Reach(site.Diameter));
+                IndexSource(site, i);
             }
             for (int source = 0; source < m_Candidates.Count; source++)
             {
@@ -281,6 +283,15 @@ namespace DynamicWindSolar.Systems
                 }
             }
             return pairs;
+        }
+
+        private void IndexSource(Site site, int index)
+        {
+            int2 cell = Cell(site.Position.xz);
+            if (!m_Grid.TryGetValue(cell, out var occupants))
+                m_Grid.Add(cell, occupants = new List<int>());
+            occupants.Add(index);
+            m_MaxReach = math.max(m_MaxReach, Reach(site.Diameter));
         }
 
         private Geometry BuildGeometry(float angle)
@@ -365,6 +376,8 @@ namespace DynamicWindSolar.Systems
             float separation = math.length(new float2(across, height));
             float radius = 0.5f * diameter + Expansion * x;
             float overlap = RotorOverlap(radius, 0.5f * targetDiameter, separation);
+            if (overlap == 0f)
+                return 0f;
             float spread = 1f + 2f * Expansion * x / diameter;
             float fade = math.smoothstep(0f, 0.5f * diameter, x) *
                 (1f - math.smoothstep(11f * diameter, Reach(diameter), math.length(offset)));
@@ -406,7 +419,9 @@ namespace DynamicWindSolar.Systems
         }
 #endif
 
-        private static float Reach(float diameter) => 12f * diameter;
+        internal static float Reach(float diameter) => 12f * diameter;
+
+        internal static float WakeWidth(float diameter, float distance) => diameter + 2f * Expansion * distance;
 
         internal static float CombineDeficits(float squared, float strength) =>
             math.min(0.4f, strength * math.sqrt(squared));

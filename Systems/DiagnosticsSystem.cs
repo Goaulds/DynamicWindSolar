@@ -57,6 +57,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.Diagnostics);
+#endif
             if (Mod.Options?.DetailedLogging != true)
             {
                 m_LastLog = null;

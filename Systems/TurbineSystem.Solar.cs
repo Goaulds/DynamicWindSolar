@@ -22,6 +22,7 @@ namespace DynamicWindSolar.Systems
             public TurbineWind Wind;
             public float2 ProductionWind;
             public float? Sun;
+            public (float ClearSun, float Transmission, float Snow) SolarWeather;
             public bool BatteryFloor;
         }
 
@@ -115,7 +116,8 @@ namespace DynamicWindSolar.Systems
                     float cover = ReadPanelSnow(entity, turbine: true);
                     float snow = SolarSnow.Factor(cover);
                     float fixedSun = m_MixedSun * snow;
-                    float targetSun = light.Combined(share, turbine: true) * transmission * snow;
+                    float clearSun = light.Combined(share, turbine: true);
+                    float targetSun = clearSun * transmission * snow;
                     float baseline = MixedFactor(site, output.ProductionWind, output.Wind, storm.Factor, m_MixedSun, fixedSun);
                     float factor = tracked > 0
                         ? MixedFactor(site, output.ProductionWind, output.Wind, storm.Factor, m_MixedSun, targetSun)
@@ -124,7 +126,9 @@ namespace DynamicWindSolar.Systems
                     float cap = math.max(SolarLight.MaxTrackingFactor, baseline);
                     if (factor > cap)
                     {
-                        targetSun = math.lerp(fixedSun, targetSun, (cap - baseline) / (factor - baseline));
+                        float blend = (cap - baseline) / (factor - baseline);
+                        targetSun = math.lerp(fixedSun, targetSun, blend);
+                        clearSun = math.lerp(light.Fixed, clearSun, blend);
                         factor = cap;
                     }
                     bool protectBattery = storm.Factor < 1f || cover > 0f;
@@ -132,6 +136,7 @@ namespace DynamicWindSolar.Systems
                     float fixedEfficiency = compareTracking ? ReadFixedSolarEfficiency(entity, baseline, protectBattery) : 0f;
                     output.BatteryFloor = ApplySolarOutputFactor(entity, baseline, factor, protectBattery, forProduction);
                     output.Sun = targetSun;
+                    output.SolarWeather = (clearSun, transmission, snow);
                     if (compareTracking)
                         RecordTrackerGain(entity, output, tracked, fixedEfficiency,
                             productionSun ??= m_Weather.ReadProductionSunlight());
@@ -256,12 +261,31 @@ namespace DynamicWindSolar.Systems
             return (float)((targetWind + site.SolarProduction * (double)targetSun) / total);
         }
 
+        internal bool TryReadMixedWeather(Entity entity, int ratedSolar, ref TurbineWind wind,
+            out (float ClearSun, float Transmission, float Snow) solar)
+        {
+            solar = default;
+            if (ratedSolar <= 0 || !m_MixedOutput.TryGetValue(entity, out var output) ||
+                output.Site.SolarProduction != ratedSolar || !math.isfinite(output.Sun ?? float.NaN))
+                return false;
+
+            var sample = ProductionWind(output);
+            if (!math.isfinite(sample.Fraction(output.Site.Rated)))
+                return false;
+            wind = sample;
+            solar = output.SolarWeather;
+            return true;
+        }
+
+        private static TurbineWind ProductionWind(MixedOutput output) =>
+            new TurbineWind(math.length(output.ProductionWind), output.Wind.Deficit, output.Wind.Gust, output.Wind.Difference);
+
         internal (double Wind, double Solar, double FloorLeak, double Chargeable) ReadCurrentOutput(Entity entity,
             ElectricityProducer producer, int ratedWind, int ratedSolar, float windFraction, float efficiency,
-            StormState storm, float clearSun, float solarFraction)
+            StormState storm, float clearSun, float solarFraction, bool? disconnected = null)
         {
             double measured = math.max(0, producer.m_Capacity);
-            if (efficiency == 0f || measured == 0 || (ratedSolar > 0 && ReadDisconnectionStatus(entity) != null))
+            if (efficiency == 0f || measured == 0 || (disconnected ?? (ratedSolar > 0 && ReadDisconnectionStatus(entity) != null)))
                 return default;
             if (ratedWind <= 0)
             {
@@ -278,7 +302,7 @@ namespace DynamicWindSolar.Systems
                 output.Site.SolarProduction == ratedSolar;
             if (mixed)
             {
-                var wind = new TurbineWind(math.length(output.ProductionWind), output.Wind.Deficit, output.Wind.Gust, output.Wind.Difference);
+                var wind = ProductionWind(output);
                 windFraction = wind.Fraction(output.Site.Rated);
                 solarFraction = output.Sun ?? solarFraction;
                 mixed = math.isfinite(solarFraction) && math.isfinite(windFraction);
@@ -396,13 +420,13 @@ namespace DynamicWindSolar.Systems
 
         internal double ReadTrackerGain(Entity entity, int ratedSolar, int tracked) =>
             m_TrackerGains.TryGetValue(entity, out var gain) && gain.Rated == ratedSolar && gain.Tracked == tracked &&
-            EntityManager.HasComponent<ElectricityBuildingConnection>(entity) && ReadDisconnectionStatus(entity) == null ? gain.Gain : 0;
+            ReadDisconnectionStatus(entity) == null ? gain.Gain : 0;
 
-        internal string ReadDisconnectionStatus(Entity entity)
+        internal string ReadDisconnectionStatus(Entity entity, bool battery = false)
         {
-            EntityManager.CompleteDependencyBeforeRO<IconElement>();
             if (EntityManager.HasBuffer<IconElement>(entity))
             {
+                EntityManager.CompleteDependencyBeforeRO<IconElement>();
                 var icons = EntityManager.GetBuffer<IconElement>(entity, true);
                 Entity warning = icons.Length > 0 ? m_Weather.HighVoltageWarningPrefab() : Entity.Null;
                 if (warning != Entity.Null)
@@ -415,29 +439,42 @@ namespace DynamicWindSolar.Systems
                 }
             }
 
+            if (!EntityManager.HasComponent<ElectricityBuildingConnection>(entity))
+                return Localization.SolarDisconnected;
+
             EntityManager.CompleteDependencyBeforeRO<ElectricityBuildingConnection>();
-            if (EntityManager.HasComponent<ElectricityBuildingConnection>(entity))
+            EntityManager.CompleteDependencyBeforeRO<ElectricityFlowEdge>();
+            EntityManager.CompleteDependencyBeforeRO<ConnectedFlowEdge>();
+            var connection = EntityManager.GetComponentData<ElectricityBuildingConnection>(entity);
+            bool connected = battery
+                ? HasGridLink(connection.m_ChargeEdge, charging: true) || HasGridLink(connection.m_DischargeEdge)
+                : HasGridLink(connection.m_ProducerEdge);
+            return connected ? null : Localization.SolarDisconnected;
+        }
+
+        private bool HasGridLink(Entity buildingEdge, bool charging = false)
+        {
+            if (!EntityManager.HasComponent<ElectricityFlowEdge>(buildingEdge) || EntityManager.HasComponent<Deleted>(buildingEdge))
+                return false;
+
+            var flow = EntityManager.GetComponentData<ElectricityFlowEdge>(buildingEdge);
+            Entity node = charging ? flow.m_Start : flow.m_End;
+            if (!EntityManager.HasBuffer<ConnectedFlowEdge>(node))
+                return false;
+
+            // Capacity and solver flags can change with weather or building efficiency. Follow the
+            // installed links and ignore the solver's virtual producer and consumer terminals.
+            var grid = World.GetExistingSystemManaged<ElectricityFlowSystem>();
+            foreach (var link in EntityManager.GetBuffer<ConnectedFlowEdge>(node, true))
             {
-                Entity edge = EntityManager.GetComponentData<ElectricityBuildingConnection>(entity).m_ProducerEdge;
-                EntityManager.CompleteDependencyBeforeRO<ElectricityFlowEdge>();
-                if (!EntityManager.HasComponent<ElectricityFlowEdge>(edge))
-                    return Localization.SolarDisconnected;
-                var flow = EntityManager.GetComponentData<ElectricityFlowEdge>(edge);
-                if (flow.m_Capacity > 0 && !flow.isDisconnected)
-                    return null;
-                // The solver's flag can outlast the zero-capacity snapshot at dawn.
-                // A producer node with no onward edge cannot supply the network at any capacity.
-                if (EntityManager.HasBuffer<ConnectedFlowEdge>(flow.m_End))
-                {
-                    var edges = EntityManager.GetBuffer<ConnectedFlowEdge>(flow.m_End, true);
-                    foreach (var connected in edges)
-                        if (connected.m_Edge != edge && EntityManager.HasComponent<ElectricityFlowEdge>(connected.m_Edge) &&
-                            !EntityManager.HasComponent<Deleted>(connected.m_Edge))
-                            return null;
-                    return Localization.SolarDisconnected;
-                }
+                if (link.m_Edge == buildingEdge || !EntityManager.HasComponent<ElectricityFlowEdge>(link.m_Edge) ||
+                    EntityManager.HasComponent<Deleted>(link.m_Edge))
+                    continue;
+                var edge = EntityManager.GetComponentData<ElectricityFlowEdge>(link.m_Edge);
+                if (edge.m_Start != grid.sourceNode && edge.m_End != grid.sinkNode)
+                    return true;
             }
-            return null;
+            return false;
         }
 
         // Procedural rotor speeds are shared by every instance of a mesh. Object interpolation
@@ -557,6 +594,9 @@ namespace DynamicWindSolar.Systems
     {
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.RotorsStop);
+#endif
             var interpolation = World.GetExistingSystemManaged<ObjectInterpolateSystem>();
             if (interpolation?.Enabled == true && interpolation.ShouldRunSystem())
                 World.GetExistingSystemManaged<TurbineSystem>()?.StopStormRotors();
@@ -567,6 +607,9 @@ namespace DynamicWindSolar.Systems
     {
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.RotorsRestore);
+#endif
             var turbines = World.GetExistingSystemManaged<TurbineSystem>();
             if (turbines?.SaveInProgress == false)
                 turbines.RestoreStormRotorFactors();

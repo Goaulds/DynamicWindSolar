@@ -84,7 +84,7 @@ namespace DynamicWindSolar.Systems
         private static readonly string[] s_Names =
         {
             "Forecast", "Turbine info", "Periodic diagnostics", "Storm protection",
-            "Rotor speed", "Turbine hub height", "Solar cloud effects", "Weather front clouds"
+            "Rotor speed", "Turbine hub height", "Solar cloud effects", "Clouds from weather changes"
         };
 
         private struct Failure

@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.4.0 (2026-12-30)
+
+### New
+
+- A live Wind map in Info Views shows wind speed, direction and turbine shadows at three heights. It opens at rotor height during placement by default.
+- The forecast shows Electricity availability and Electricity trade, with separate wind, solar and battery bars and reasons for changes.
+- The 24-hour chart shows wind and solar output and predicted battery charge. The forecast estimates when batteries will run empty and whether imports or a shortage may follow.
+- The trade section shows wasted MW and identifies a grid bottleneck or a full export link when it can.
+- Smart warnings flag calm periods, poor battery charging, heavy battery use, low charge and likely shortages. The forecast window has a bell switch.
+
+### Improved
+
+- Wind follows a main direction across the map and bends with the terrain. Turbine shadows start more softly.
+- Result now estimates the balance using actual city sales and exports. Money by model splits wind and solar output and costs for turbines with panels.
+- Forecast demand follows the game's temperature effect when the data is available. The battery charge line uses active batteries and leaves out the Emergency Battery Station.
+- Weather messages use simpler words and hide brief changes. Battery warnings combine related messages and change less often near empty.
+
+### Fixed
+
+- Plants without a grid connection stay out of the power forecast.
+- The fallback seasonal wind pattern peaks in July on southern maps.
+
 ## 1.3.0 (2026-12-29)
 
 - **Night batteries**: charged solar plant batteries can supply power at night. "Batteries work without sun or wind" is on by default.
@@ -41,7 +63,7 @@ First release for Cities: Skylines II 1.7.
 
 **Wind**
 - Dynamic wind speed and direction, with seasonal averages
-- Weather fronts with stronger wind and clouds
+- Periods of stronger wind and clouds
 
 **Turbines**
 - Turbine height effect

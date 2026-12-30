@@ -34,6 +34,9 @@ namespace DynamicWindSolar.Systems
         private EntityQuery m_Previews;
         private bool m_Failed;
         private bool m_SolarFailed;
+        private int m_PreviewFrame = -1;
+        private bool m_PreviewMoving;
+        private (Entity Preview, Entity Prefab, Entity Original) m_CachedPreview;
 
         protected override void OnCreate()
         {
@@ -48,12 +51,16 @@ namespace DynamicWindSolar.Systems
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
             m_Failed = m_SolarFailed = false;
+            m_PreviewFrame = -1;
             m_Placement.Clear();
             base.OnGamePreload(purpose, mode);
         }
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.WindTip);
+#endif
             if (!(m_Tools.activeTool is ObjectToolSystem tool))
                 return;
             var mode = tool.actualMode;
@@ -72,7 +79,7 @@ namespace DynamicWindSolar.Systems
 
             try
             {
-                var prefab = tool.GetPrefab();
+                var prefab = HeldPrefab(tool);
                 if (prefab == null)
                     return;
 
@@ -80,7 +87,7 @@ namespace DynamicWindSolar.Systems
                 {
                     if (mode != ObjectToolSystem.Mode.Upgrade && !m_Failed && m_Turbines.WindReady && wind.m_Production > 0)
                         ShowPlacement(settings, mode == ObjectToolSystem.Mode.Move);
-                    if (!m_SolarFailed && mode == ObjectToolSystem.Mode.Move)
+                    else if (!m_SolarFailed && mode == ObjectToolSystem.Mode.Move)
                         ShowSolarPlacement(settings, prefab, mode);
                 }
                 else if (!m_SolarFailed)
@@ -251,15 +258,31 @@ namespace DynamicWindSolar.Systems
             AddMouseTooltip(m_SolarMax);
         }
 
-        private void ShowPlacement(Settings settings, bool moving)
+        internal static PrefabBase HeldPrefab(ObjectToolSystem tool) =>
+            tool.actualMode == ObjectToolSystem.Mode.Move ? tool.prefab : tool.GetPrefab();
+
+        internal IEnumerable<Entity> Deleting => m_Deleting;
+
+        internal (Entity Preview, Entity Prefab, Entity Original) ReadPlacementPreview(bool moving)
         {
+            int frame = UnityEngine.Time.frameCount;
+            if (m_PreviewFrame != frame || m_PreviewMoving != moving)
+            {
+                m_CachedPreview = FindPlacementPreview(moving);
+                m_PreviewFrame = frame;
+                m_PreviewMoving = moving;
+            }
+            return m_CachedPreview;
+        }
+
+        private (Entity Preview, Entity Prefab, Entity Original) FindPlacementPreview(bool moving)
+        {
+            m_Deleting.Clear();
             if (m_Previews.IsEmptyIgnoreFilter)
-                return;
+                return default;
 
             m_Previews.CompleteDependency();
-            EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
             Entity preview = Entity.Null, prefab = Entity.Null, original = Entity.Null;
-            m_Deleting.Clear();
             using var previews = m_Previews.ToEntityArray(Allocator.Temp);
             foreach (var entity in previews)
             {
@@ -275,28 +298,42 @@ namespace DynamicWindSolar.Systems
                 if (!move && !create)
                     continue;
                 var candidate = EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab;
-                if (!EntityManager.HasComponent<WindPoweredData>(candidate))
+                if (!EntityManager.HasComponent<WindPoweredData>(candidate) || EntityManager.HasComponent<ServiceUpgradeData>(candidate))
                     continue;
                 if (preview != Entity.Null)
-                    return;
+                    return default;
                 preview = entity;
                 prefab = candidate;
                 original = temp.m_Original;
             }
-            if (preview == Entity.Null)
+            if (EntityManager.HasBuffer<InstalledUpgrade>(original))
+            {
+                EntityManager.CompleteDependencyBeforeRO<InstalledUpgrade>();
+                foreach (var upgrade in EntityManager.GetBuffer<InstalledUpgrade>(original, true))
+                    m_Deleting.Add(upgrade.m_Upgrade);
+            }
+            return (preview, prefab, original);
+        }
+
+        private void ShowPlacement(Settings settings, bool moving)
+        {
+            var (preview, prefab, original) = ReadPlacementPreview(moving);
+            if (!EntityManager.HasComponent<Transform>(preview))
                 return;
 
+            EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
             float3 position = EntityManager.GetComponentData<Transform>(preview).m_Position;
             bool shadow = settings.WindShadow && m_Turbines.LocalWindEnabled(settings);
-            var (now, usual, nowMegawatts, usualMegawatts, other, outlook) = m_Placement.Estimate(m_Turbines, m_Forecast, settings,
+            var (now, inWake, usual, nowMegawatts, usualMegawatts, other, outlook) = m_Placement.Estimate(m_Turbines, m_Forecast, settings,
                 preview, original, prefab, position, m_Deleting, shadow);
             if (shadow && math.isfinite(nowMegawatts) && (math.isfinite(now) || nowMegawatts > 0))
             {
-                m_Now.value = !math.isfinite(now) ? LocalizedString.Id(Localization.ShadowNowGain, ("GAIN", Number(nowMegawatts, "+0.0"))) :
-                    math.abs(now) < 0.005f ? LocalizedString.Id(Localization.ShadowNowNone) :
+                m_Now.value = !inWake ? LocalizedString.Id(Localization.ShadowNowNone) :
+                    !math.isfinite(now) ? LocalizedString.Id(Localization.ShadowNowGain, ("GAIN", Number(nowMegawatts, "+0.0"))) :
+                    now == 0f ? LocalizedString.Id(Localization.ShadowNowNoLoss) :
                     LocalizedString.Id(Localization.ShadowNow, ("SHADOW", ShadowPercent(now)),
                         ("OUTPUT", Number(nowMegawatts, "0.0")));
-                m_Now.color = math.isfinite(now) ? LossColor(now) : TooltipColor.Success;
+                m_Now.color = inWake && math.isfinite(now) ? LossColor(now) : TooltipColor.Success;
                 AddMouseTooltip(m_Now);
             }
             if (outlook is ForecastSystem.PlacementOutlook next)

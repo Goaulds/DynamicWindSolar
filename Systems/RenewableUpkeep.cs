@@ -53,12 +53,15 @@ namespace DynamicWindSolar.Systems
             return entities.Exists(service);
         }
 
-        internal (double Base, double Charged, double Wages) Read(Entity plant, Entity prefab, Entity service)
+        internal (double Base, double Charged, double Wages, double Solar, double? Battery) Read(
+            Entity plant, Entity prefab, Entity service, bool splitUpgrades = false)
         {
             float budget = m_Budget.GetServiceBudget(service) / 100f;
             bool inactive = m_Entities.HasComponent<Building>(plant) &&
                 BuildingUtils.CheckOption(m_Entities.GetComponentData<Building>(plant), BuildingOption.Inactive);
             var (baseCost, charged, wages) = ReadPart(plant, prefab, budget, inactive);
+            double solar = 0;
+            double? battery = null;
 
             if (m_Entities.HasBuffer<InstalledUpgrade>(plant))
             {
@@ -75,9 +78,17 @@ namespace DynamicWindSolar.Systems
                     baseCost += upgradeBase;
                     charged += upgradeCharged;
                     wages += upgradeWages;
+                    if (splitUpgrades)
+                    {
+                        if (m_Entities.HasComponent<SolarPoweredData>(upgradePrefab) &&
+                            m_Entities.GetComponentData<SolarPoweredData>(upgradePrefab).m_Production > 0)
+                            solar += upgradeCharged + upgradeWages;
+                        else if (m_Entities.HasComponent<BatteryData>(upgradePrefab))
+                            battery = (battery ?? 0) + upgradeCharged + upgradeWages;
+                    }
                 }
             }
-            return (baseCost, charged, wages);
+            return (baseCost, charged, wages, solar, battery);
         }
 
         private (double Base, double Charged, double Wages) ReadPart(Entity entity, Entity prefab, float budget, bool inactive)

@@ -55,6 +55,7 @@ namespace DynamicWindSolar
             updateSystem.UpdateBefore<HazardCloudSuspendSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<HazardCloudRestoreSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAt<ForecastSystem>(SystemUpdatePhase.UIUpdate);
+            updateSystem.UpdateBefore<WindMapSystem, Game.Rendering.OverlayRenderSystem>(SystemUpdatePhase.Rendering);
             updateSystem.UpdateAfter<WindShadowTooltipSystem, TempRenewableElectricityProductionTooltipSystem>(SystemUpdatePhase.UITooltip);
             s_World.GetOrCreateSystemManaged<TurbineInfoSection>();
             s_World.GetOrCreateSystemManaged<SolarInfoSection>();
@@ -91,6 +92,7 @@ namespace DynamicWindSolar
             }
             cleanup.Run("running cost settings", () => GetSystem<RunningCostSystem>()?.ApplySettings(Options));
             cleanup.Run("forecast settings", () => GetSystem<ForecastSystem>()?.ApplySettings(Options));
+            cleanup.Run("wind map settings", () => GetSystem<WindMapSystem>()?.ApplySettings(Options));
             cleanup.Report("Applying settings");
             LogSettings();
         }
@@ -109,12 +111,13 @@ namespace DynamicWindSolar
                 settings.EnhancedSolarLoss, settings.OvercastSolarLoss, settings.SunTracking, settings.SnowOnSolarPanels,
                 settings.WeatherFronts, settings.DetailedLogging);
 
-        internal static void Notify(NoticeKind kind, string message)
+        internal static void Notify(NoticeKind kind, string message, string title = null)
         {
+            title ??= ForecastSystem.NoticeTitle(kind);
             if (Options?.DetailedLogging == true)
-                Log.Info($"Notice | {ForecastSystem.NoticeTitle(kind)}: {message}");
+                Log.Info($"Notice | {title}: {message}");
             if (s_World != null && s_World.IsCreated)
-                s_World.GetExistingSystemManaged<ForecastSystem>()?.ShowNotice(kind, message);
+                s_World.GetExistingSystemManaged<ForecastSystem>()?.ShowNotice(kind, message, title);
         }
 
         private static void LogSettings()
@@ -142,6 +145,7 @@ namespace DynamicWindSolar
         public void OnDispose()
         {
             var cleanup = new Cleanup();
+            cleanup.Run("wind map", () => GetSystem<WindMapSystem>()?.Stop());
             cleanup.Run("solar tracker bounds", () => GetSystem<SolarTrackerPrefabSystem>()?.RestoreBounds());
             cleanup.Run("wind shadow notice", () => GetSystem<ForecastSystem>()?.CloseWindShadowNotice());
             cleanup.Run("running costs", () => GetSystem<RunningCostSystem>()?.ApplySettings(null));

@@ -20,6 +20,8 @@ namespace DynamicWindSolar.Systems
 
         // The speed conversion uses 45 km/h at the map's common sampling height.
         private const float ReferenceMapWind = 0.40f;
+        // Local wind turns at most asin(1 / weight), or 50°, away from the prevailing direction.
+        internal const float PrevailingWeight = 1.305f;
         private const float SiteGainKnee = 1.11f;
         private const float SiteGainLimit = 1.40f;
         private const double PassingCloudNoiseScale = 32.0;
@@ -31,37 +33,154 @@ namespace DynamicWindSolar.Systems
             public Wind Written;
         }
 
-        [BurstCompile]
-        private struct ScaleWindJob : IJob
+        private struct WindField
         {
+            public float2 Mean;
+            public float2 Direction;
+            public float Median;
+            public float MeanCube;
+        }
+
+        [BurstCompile(FloatMode = FloatMode.Strict)]
+        private partial struct ScaleWindJob : IJob
+        {
+            private const int SpeedBins = 120;
+            // Float exponent and the top three mantissa bits give eight bins per octave from 2^-10.
+            private const int FirstSpeedBin = (127 - 10) << 3;
+
             public NativeArray<Wind> Map;
             public NativeArray<WindMapCell> Cells;
+            public NativeArray<WindField> Field;
+            [ReadOnly] public NativeArray<LandscapeCell> Landscape;
+            public int LandscapeWidth;
+            public bool UseLandscape;
             public bool HasPrevious;
             public bool Compress;
+            public float2 ConstantWind;
             public float Strength;
             public float Cosine;
             public float Sine;
+#if TESTCONTROL
+            public float PrevailingWeight;
+#endif
 
             public void Execute()
             {
+                double2 sum = default;
+                double cubeSum = 0;
+                int count = 0;
+                FixedList512Bytes<int> speeds = default;
+                speeds.Length = SpeedBins;
                 for (int i = 0; i < Map.Length; i++)
                 {
                     Wind current = Map[i];
                     WindMapCell cell = HasPrevious ? Cells[i] : default;
                     Wind original = HasPrevious && SameWind(current, cell.Written) ? cell.Original : current;
-                    float2 wind = Compress ? CompressSiteWind(original.m_Wind) : original.m_Wind;
-                    // The panel measures compass heading from +y toward +x.
-                    var written = new Wind
+                    float2 site = Compress ? CompressSiteWind(original.m_Wind) : original.m_Wind;
+                    Cells[i] = new WindMapCell { Original = original, Written = new Wind { m_Wind = site } };
+                    float speed = math.length(original.m_Wind);
+                    if (!math.isfinite(speed))
+                        continue;
+
+                    // Keep bins for zero, positive speeds below the range, and speeds at or above the top.
+                    int bin = speed == 0f ? 0 : math.clamp((int)(math.asuint(speed) >> 20) - FirstSpeedBin + 2, 1, SpeedBins - 1);
+                    speeds[bin]++;
+                    sum += (double2)original.m_Wind;
+                    cubeSum += Cube(math.length(site));
+                    count++;
+                }
+
+                int medianBin = 0;
+                int rank = (count + 1) / 2;
+                while (rank > speeds[medianBin])
+                    rank -= speeds[medianBin++];
+                float median = medianBin == 0 ? 0f : math.asfloat(((medianBin + FirstSpeedBin - 2) << 20) + (1 << 19));
+                float2 mean = (float2)(sum / math.max(1, count));
+                float meanCube = (float)(cubeSum / math.max(1, count));
+                float2 previous = Field[0].Direction;
+                var field = new WindField
+                {
+                    Mean = mean, Median = median,
+                    Direction = PrevailingDirection(mean, median, previous, ConstantWind),
+                    MeanCube = count > 0 ? meanCube : Cube(ReferenceMapWind)
+                };
+                Field[0] = field;
+
+                bool shapeLandscape = UseLandscape && field.MeanCube > 0f;
+                float2 balance = shapeLandscape ? PrepareLandscapeSpeeds(field) : default;
+                for (int i = 0; i < Map.Length; i++)
+                {
+                    WindMapCell cell = Cells[i];
+                    float2 site = cell.Written.m_Wind;
+                    if (shapeLandscape)
                     {
-                        m_Wind = Strength * new float2(
-                            wind.x * Cosine + wind.y * Sine,
-                            wind.y * Cosine - wind.x * Sine)
-                    };
-                    Cells[i] = new WindMapCell { Original = original, Written = written };
-                    Map[i] = written;
+                        // Interpolate the sine of the turn limit from 20° to 50°.
+                        float inverseWeight = math.lerp(0.34202015f, 1f / WindSystemExtension.PrevailingWeight,
+                            math.smoothstep(0.08f, 0.90f, Landscape[i].Relief) * (1f - Landscape[i].Offshore));
+                        float scale = Landscape[i].Land > 0f ? balance.y : 1f;
+                        float speed = CubeRoot(site.x * (1f + balance.x * site.y) * scale);
+                        site = speed * ShapeDirection(cell.Original.m_Wind, field, 1f / inverseWeight);
+                    }
+#if TESTCONTROL
+                    else if (PrevailingWeight > 0f)
+#else
+                    else
+#endif
+                        site = ShapeWind(cell.Original.m_Wind, site, field, PrevailingWeight);
+                    cell.Written = new Wind { m_Wind = Strength * RotateWind(site, Cosine, Sine) };
+                    Cells[i] = cell;
+                    Map[i] = cell.Written;
                 }
             }
         }
+
+        // The panel measures compass heading from +y toward +x.
+        private static float2 RotateWind(float2 wind, float cosine, float sine) =>
+            new float2(wind.x * cosine + wind.y * sine, wind.y * cosine - wind.x * sine);
+
+        private static float Cube(float value) => value * value * value;
+
+        private static float CubeRoot(float value) => math.pow(value, 1f / 3f);
+
+        private static float2 PrevailingDirection(float2 mean, float median, float2 previous, float2 constantWind)
+        {
+            bool hasPrevious = math.lengthsq(previous) > 0f;
+            float weak = math.max(0.00001f, 0.2f * median);
+            if (math.lengthsq(mean) <= weak * weak)
+            {
+                if (hasPrevious)
+                    return previous;
+                return math.isfinite(math.lengthsq(constantWind))
+                    ? math.normalizesafe(constantWind, new float2(0f, 1f)) : new float2(0f, 1f);
+            }
+
+            float2 direction = math.normalize(mean);
+            if (!hasPrevious || math.dot(previous, direction) >= 0.9659258f) // cos(15°)
+                return direction;
+
+            float turn = math.atan2(previous.y * direction.x - previous.x * direction.y, math.dot(previous, direction));
+            math.sincos(math.clamp(turn, -math.PI / 12f, math.PI / 12f), out float sine, out float cosine);
+            return math.normalize(RotateWind(previous, cosine, sine));
+        }
+
+        private static float2 ShapeDirection(float2 original, WindField field, float weight)
+        {
+            float squared = math.lengthsq(original);
+            // Fade out direction at a calm core.
+            float calm = math.max(0.00001f, 0.1f * field.Median);
+            float2 local = math.isfinite(squared) ? original * math.rsqrt(squared + calm * calm) : default;
+            return math.normalize(weight * field.Direction + local);
+        }
+
+        private static float ShapedCube(float2 site, WindField field)
+        {
+            // A 40% floor relative to the cubic-mean speed, with the old map's mean cube conserved.
+            float speed = math.length(site);
+            return math.isfinite(speed) ? math.lerp(Cube(speed), field.MeanCube, 0.064f) : field.MeanCube;
+        }
+
+        private static float2 ShapeWind(float2 original, float2 site, WindField field, float weight) =>
+            CubeRoot(ShapedCube(site, field)) * ShapeDirection(original, field, weight);
 
         private static bool SameWind(Wind first, Wind second) =>
             math.all(math.asuint(first.m_Wind) == math.asuint(second.m_Wind));
@@ -81,7 +200,9 @@ namespace DynamicWindSolar.Systems
         }
 
         private WindSystem m_Wind;
+        private WindSimulationSystem m_WindSimulation;
         private NativeArray<WindMapCell> m_WindMapCells;
+        private NativeArray<WindField> m_WindField;
         private NativeArray<Wind> m_WrittenWindMap;
         private JobHandle m_WindMapJob;
         private bool m_WindMapNeedsResume;
@@ -117,9 +238,13 @@ namespace DynamicWindSolar.Systems
         private float m_OriginalSolarPenalty;
         private float m_SolarPenaltyWritten;
         private bool m_SolarPenaltyCleanupPending;
+#if TESTCONTROL
+        private TestControl.WindFieldMode m_WindFieldMode;
+#endif
 
         internal float Strength { get; private set; } = float.NaN;
         internal float DirectionChange { get; private set; }
+        internal bool WindChangingQuickly { get; private set; }
         internal bool FrontActive { get; private set; }
         internal uint FrontSeed { get; private set; }
         internal float ClimateDate => SeasonalClimate.WrapDate((float)m_Climate.currentDate);
@@ -195,6 +320,9 @@ namespace DynamicWindSolar.Systems
         {
             base.OnCreate();
             m_Wind = World.GetOrCreateSystemManaged<WindSystem>();
+            m_WindSimulation = World.GetOrCreateSystemManaged<WindSimulationSystem>();
+            m_WindTerrain = World.GetOrCreateSystemManaged<TerrainSystem>();
+            m_WindWater = World.GetOrCreateSystemManaged<WaterSystem>();
             m_SaveGame = World.GetOrCreateSystemManaged<SaveGameSystem>();
             m_Climate = World.GetOrCreateSystemManaged<ClimateSystem>();
             m_Planet = World.GetOrCreateSystemManaged<PlanetarySystem>();
@@ -238,6 +366,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.Wind);
+#endif
             if (SaveInProgress)
                 return;
 
@@ -251,8 +382,7 @@ namespace DynamicWindSolar.Systems
             ReleaseSolarCloudValue();
             ReleaseFrontCloudOverride();
 #if TESTCONTROL
-            TestControl.Poll(m_Simulation.frameIndex / (double)FramesPerDay,
-                World.GetOrCreateSystemManaged<TimeSystem>().normalizedTime);
+            TestControl.Poll(frame / (double)FramesPerDay, m_Time.normalizedTime);
 #endif
             TryUpdateWind(settings, frame);
             RefreshSolarPenalty(settings);
@@ -303,6 +433,9 @@ namespace DynamicWindSolar.Systems
                 Strength = float.NaN;
                 LastWindFrame = 0;
                 m_WindMapNeedsResume = false;
+                m_WindMapJob.Complete();
+                if (m_WindField.IsCreated)
+                    m_WindField[0] = default;
 #if TESTCONTROL
                 TestControl.Clear();
 #endif
@@ -341,6 +474,15 @@ namespace DynamicWindSolar.Systems
             float date = ClimateDate;
             float natural = ReadNaturalCloudValue();
             var weather = WeatherModel.Evaluate(day, date, settings, natural, ReadSeasonalClimate(), FrontSeed);
+            WindChangingQuickly = weather.ActiveFront.HasValue;
+            if (m_LastWeather is { } previous)
+            {
+                // Compare against a 5% strength change or a five-degree turn in 15 game minutes.
+                float interval = 96f * math.max((uint)UpdateInterval, frame - previous.Frame) / FramesPerDay;
+                float turn = UnityEngine.Mathf.DeltaAngle(math.degrees(previous.Sample.Angle), math.degrees(weather.Angle));
+                WindChangingQuickly = math.abs(weather.Strength - previous.Sample.Strength) > 0.05f * previous.Sample.Strength * interval ||
+                    math.abs(turn) > 5f * interval;
+            }
             m_LastWeather = (frame, date, natural, weather);
             m_WindSettings = WindSettings(settings);
             bool wasFrontActive = FrontActive;
@@ -367,40 +509,51 @@ namespace DynamicWindSolar.Systems
             LastWindFrame = frame;
             WindVersion++;
 
-            if (FrontActive && !wasFrontActive && settings.ShowNotifications)
-                NotifyFront();
+            if (!wasFrontActive && settings.ShowNotifications && weather.ActiveFront is WeatherModel.Front arriving)
+                World.GetExistingSystemManaged<ForecastSystem>()?.ShowFrontArrival(settings, arriving, day);
             return true;
         }
 
         private void ApplyWindMap(float angle, bool compress)
         {
-            if (!compress && Strength == 1f && angle == 0f)
-            {
-                RestoreWindMap();
-                m_WindMapNeedsResume = false;
-                return;
-            }
-
             var map = m_Wind.GetMap(readOnly: false, out var accesses);
             if (!map.IsCreated || map.Length == 0)
                 return;
-            if (!m_WindMapCells.IsCreated || m_WindMapCells.Length != map.Length)
+            if (!m_WindField.IsCreated || !m_WindMapCells.IsCreated || m_WindMapCells.Length != map.Length)
             {
                 DisposeWindMapCells();
                 m_WindMapCells = new NativeArray<WindMapCell>(map.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+                m_WindField = new NativeArray<WindField>(1, Allocator.Persistent);
             }
+            UpdateWindLandscape(map.Length);
 
-            // WindSystem normally supplies fresh cells. Reuse an original if our previous write is still there.
+            // WindSystem copies from the separate solver buffer. Reuse an original if our previous write is still there.
             math.sincos(angle, out float sine, out float cosine);
             var job = new ScaleWindJob
             {
-                Map = map, Cells = m_WindMapCells, HasPrevious = map.Equals(m_WrittenWindMap), Compress = compress,
-                Strength = Strength, Cosine = cosine, Sine = sine
+                Map = map, Cells = m_WindMapCells, Field = m_WindField, HasPrevious = map.Equals(m_WrittenWindMap),
+                Compress = compress, ConstantWind = m_WindSimulation.constantWind,
+                Strength = Strength, Cosine = cosine, Sine = sine,
+                Landscape = m_WindLandscape, UseLandscape = m_LandscapeReady, LandscapeWidth = m_Wind.TextureSize.x
             };
+#if TESTCONTROL
+            m_WindFieldMode = TestControl.WindField;
+            job.UseLandscape &= m_WindFieldMode == TestControl.WindFieldMode.Land;
+            job.PrevailingWeight = m_WindFieldMode switch
+            {
+                TestControl.WindFieldMode.Old => 0f,
+                TestControl.WindFieldMode.Thirty => 2f,
+                _ => PrevailingWeight
+            };
+#endif
             m_WindMapJob = job.Schedule(JobHandle.CombineDependencies(accesses, m_WindMapJob));
             m_WrittenWindMap = map;
             m_WindMapNeedsResume = false;
             m_Wind.AddWriter(m_WindMapJob);
+#if TESTCONTROL
+            if (m_LandscapeReady && TestControl.TakeWindDump())
+                DumpWindField(compress, cosine, sine);
+#endif
         }
 
         private bool RestoreWindMap()
@@ -427,8 +580,11 @@ namespace DynamicWindSolar.Systems
         {
             m_WrittenWindMap = default;
             m_WindMapJob.Complete();
+            DisposeWindLandscape();
             if (m_WindMapCells.IsCreated)
                 m_WindMapCells.Dispose();
+            if (m_WindField.IsCreated)
+                m_WindField.Dispose();
         }
 
         internal bool RefreshWindMap(Settings settings, bool whilePaused = false)
@@ -436,7 +592,17 @@ namespace DynamicWindSolar.Systems
             if (!m_Loaded || SaveInProgress || (!whilePaused && !m_WindMapNeedsResume && m_LastWeather.HasValue))
                 return false;
 
-            if (!m_LastWeather.HasValue || m_WindSettings != WindSettings(settings))
+#if TESTCONTROL
+            if (whilePaused)
+                TestControl.Poll(m_Simulation.frameIndex / (double)FramesPerDay, m_Time.normalizedTime, whilePaused: true);
+#endif
+            bool landscapeChanged = whilePaused && m_WindLandscape.IsCreated &&
+                UpdateWindLandscape(m_WindLandscape.Length, whilePaused: true);
+            bool refresh = !m_LastWeather.HasValue || m_WindSettings != WindSettings(settings) || landscapeChanged;
+#if TESTCONTROL
+            refresh |= m_WindFieldMode != TestControl.WindField || (TestControl.WindDumpRequested && m_LandscapeReady);
+#endif
+            if (refresh)
             {
                 uint frame = m_Simulation.frameIndex;
                 CheckTimeline(frame);
@@ -454,28 +620,6 @@ namespace DynamicWindSolar.Systems
 
             ApplyWindMap(m_LastWeather.Value.Sample.Angle, settings.DynamicWind);
             return true;
-        }
-
-        private void NotifyFront()
-        {
-            string change = OwnsCloudOverride() ? "A front is changing the wind and bringing more clouds."
-                : "A front is changing the wind.";
-            var map = ReadWindMap(m_Wind);
-            double totalWind = 0;
-            int measured = 0;
-            for (int i = 0; i < map.Length; i++)
-            {
-                float wind = math.length(map[i].m_Wind);
-                if (math.isfinite(wind))
-                {
-                    totalWind += wind;
-                    measured++;
-                }
-            }
-
-            string message = measured == 0 ? change :
-                $"{change} Current average wind across the map is {ToKilometresPerHour((float)(totalWind / measured)):F0} km/h.";
-            Mod.Notify(NoticeKind.Front, message);
         }
 
         private void LogFrontEnd(double day)
@@ -904,6 +1048,11 @@ namespace DynamicWindSolar.Systems
 
         public void PreSerialize(Context context)
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.Wind);
+            if (SaveInProgress)
+                TestDiary.MarkSave();
+#endif
             var cleanup = new Cleanup();
             cleanup.Run("wind map", () => m_WindMapNeedsResume |= RestoreWindMap());
             ReleaseSolarCloudValue(cleanup);
@@ -954,6 +1103,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.CloudsApply);
+#endif
             var settings = Mod.Options;
             if (settings == null || m_Weather.SaveInProgress)
                 return;
@@ -983,6 +1135,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.CloudsRestore);
+#endif
             if (!m_Weather.SaveInProgress)
             {
                 try
@@ -1018,6 +1173,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.HazardSuspend);
+#endif
             if (!m_Weather.SaveInProgress)
                 m_Weather.SuspendCloudsForHazards();
         }
@@ -1038,6 +1196,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.HazardRestore);
+#endif
             if (!m_Weather.SaveInProgress)
                 m_Weather.RestoreCloudsAfterHazards();
         }

@@ -57,6 +57,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.Battery);
+#endif
             if (m_Suspended.Count != 0)
                 return;
             if (!BatteryUpdateEnabled())
@@ -147,7 +150,13 @@ namespace DynamicWindSolar.Systems
             EntityManager.SetComponentData(discharge, edge);
         }
 
-        public void PreSerialize(Context context) => RemoveOverrides(forSave: true);
+        public void PreSerialize(Context context)
+        {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.Battery);
+#endif
+            RemoveOverrides(forSave: true);
+        }
 
         internal void RemoveOverrides(bool forSave = false)
         {
@@ -233,6 +242,12 @@ namespace DynamicWindSolar.Systems
         }
 
         // SerializerSystem finishes reading the edges before returning. MainLoop covers a failed save.
-        protected override void OnUpdate() => m_Batteries.RestoreAfterSave();
+        protected override void OnUpdate()
+        {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.BatteryRestore);
+#endif
+            m_Batteries.RestoreAfterSave();
+        }
     }
 }

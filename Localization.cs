@@ -9,6 +9,7 @@ namespace DynamicWindSolar
         internal const string ShadowNow = "DynamicWindSolar.TOOLTIP[WindShadowNow]";
         internal const string ShadowNowGain = "DynamicWindSolar.TOOLTIP[WindShadowNowGain]";
         internal const string ShadowNowNone = "DynamicWindSolar.TOOLTIP[WindShadowNowNone]";
+        internal const string ShadowNowNoLoss = "DynamicWindSolar.TOOLTIP[WindShadowNowNoLoss]";
         internal const string ShadowUsual = "DynamicWindSolar.TOOLTIP[WindShadowUsual]";
         internal const string ShadowUsualGain = "DynamicWindSolar.TOOLTIP[WindShadowUsualGain]";
         internal const string ShadowUsualNone = "DynamicWindSolar.TOOLTIP[WindShadowUsualNone]";
@@ -35,6 +36,8 @@ namespace DynamicWindSolar
         internal const string TrackerFailed = Solar + "[TrackerFailed]";
         internal const string TrackerInactive = Solar + "[TrackerInactive]";
 
+        internal const string WindMapName = "Wind map";
+
         internal const string CompareAverageTip = "Use the daily average to pick a spot. Even a spot with wind shadow can do well.";
         internal const string SpaceRowsTip = "Leave space between turbines and place rows across the usual wind direction.";
         internal const string MixSitesTip = "Build on slopes and in valleys too. Hilltop turbines may stop in storms.";
@@ -59,7 +62,7 @@ namespace DynamicWindSolar
             yield return Group(Settings.Turbines, "Turbines");
             yield return Group(Settings.CloudsAndSolar, "Clouds and solar");
             yield return Group(Settings.Costs, "Costs");
-            yield return Group(Settings.Fronts, "Weather fronts");
+            yield return Group(Settings.Fronts, "Stronger wind and clouds");
             yield return Group(Settings.Forecast, "Forecast");
             yield return Group(Settings.Tips, "Tips");
             yield return Group(Settings.General, "General");
@@ -79,7 +82,7 @@ namespace DynamicWindSolar
                 (nameof(Settings.WindVariation), "Wind speed variation",
                     "Default is 60%. Higher values let wind speed vary more around its prevailing strength."),
                 (nameof(Settings.WindDirectionRange), "Wind direction range",
-                    "Default is 120°. Wind can turn this far to either side of the prevailing direction. Weather fronts can turn it further."),
+                    "Default is 120°. Wind can turn this far to either side of the prevailing direction. It can turn further when stronger wind and clouds move in."),
                 (nameof(Settings.HubHeight), "Turbine height effect",
                     "On by default. Taller turbine models experience stronger wind and reach full power at lower map wind speeds. " +
                     "Height is estimated from the model's dimensions."),
@@ -105,12 +108,14 @@ namespace DynamicWindSolar
                 (nameof(Settings.ShowWindShadowWhenPlacing), "Show wind and solar details when placing",
                     "On by default. Preview 24-hour average and maximum output when placing a turbine or solar plant. " +
                     "The turbine preview also works when moving a turbine and shows wind speed and wind shadow when enabled."),
+                (nameof(Settings.ShowWindMapWhilePlacingTurbines), "Show wind map while placing turbines",
+                    "Shows the wind at the rotor height of the turbine you are placing."),
                 (nameof(Settings.PassingClouds), "Passing clouds",
                     "On by default. Passing clouds vary solar output under partly cloudy skies. The effect fades under clear or fully overcast skies."),
                 (nameof(Settings.SeasonalSunshine), "Seasonal sunshine",
                     "Adjusts cloud cover for solar plants based on how cloudy the month usually is at the map's location. Requires usable map coordinates."),
                 (nameof(Settings.EnhancedSolarLoss), "Stronger cloud effect",
-                    "On by default. Increases solar losses from cloud cover, including seasonal sunshine, passing clouds and weather fronts."),
+                    "On by default. Increases solar losses from cloud cover, including seasonal changes, passing clouds and clouds that come with stronger wind."),
                 (nameof(Settings.OvercastSolarLoss), "Solar loss under overcast skies",
                     "Sets the solar output loss at full cloud cover. Default is 75%. The base game uses 10%."),
                 (nameof(Settings.SunTracking), "Sun tracking",
@@ -126,13 +131,15 @@ namespace DynamicWindSolar
                     "Base game keeps the original upkeep. Custom targets a fixed percentage. Fixed upgrade costs can limit the savings."),
                 (nameof(Settings.CustomRunningCost), "Custom running cost",
                     "Sets the target share of normal wind and solar upkeep in Custom mode. Default is 60%."),
-                (nameof(Settings.WeatherFronts), "Weather fronts",
-                    "On by default. Passing fronts temporarily strengthen and turn the wind and increase cloud cover. " +
+                (nameof(Settings.WeatherFronts), "Stronger wind and clouds",
+                    "On by default. Every few days the wind briefly picks up, turns and brings more clouds. " +
                     "The game handles natural disasters independently of the mod's clouds."),
                 (nameof(Settings.ShowNotifications), "Weather notifications",
-                    "On by default. Show alerts when a front arrives or turbines shut down in a storm."),
+                    "On by default. Show alerts when stronger wind arrives or turbines shut down in a storm."),
                 (nameof(Settings.ForecastNotifications), "Forecast notifications",
-                    "On by default. Warns up to six in-game hours before a predicted weather front or storm shutdown."),
+                    "On by default. Warns up to six in-game hours before stronger wind arrives or turbines may shut down in a storm."),
+                (nameof(Settings.SmartWarnings), "Smart warnings",
+                    "Show power warnings in the forecast and on its toolbar button."),
                 (nameof(Settings.ForecastUncertainty), "Forecast uncertainty",
                     "Applies only to predictions. Actual weather runs independently. Default is 50%."),
                 (nameof(Settings.CompareAverageTip), "Compare averages: " + CompareAverageTip, CompareAverageTip),
@@ -169,6 +176,7 @@ namespace DynamicWindSolar
             yield return new KeyValuePair<string, string>(ShadowNow, "Wind shadow now: {SHADOW}% ({OUTPUT} MW)");
             yield return new KeyValuePair<string, string>(ShadowNowGain, "Wind shadow now: {GAIN} MW");
             yield return new KeyValuePair<string, string>(ShadowNowNone, "Wind shadow now: none");
+            yield return new KeyValuePair<string, string>(ShadowNowNoLoss, "Wind shadow now: no power lost now");
             yield return new KeyValuePair<string, string>(ShadowUsual, "Shadow in usual wind: {SHADOW}%");
             yield return new KeyValuePair<string, string>(ShadowUsualGain, "Shadow in usual wind: {GAIN} MW");
             yield return new KeyValuePair<string, string>(ShadowUsualNone, "Shadow in usual wind: none");
@@ -217,6 +225,18 @@ namespace DynamicWindSolar
             yield return new KeyValuePair<string, string>(Solar + "[MixedOutputTooltip]",
                 "Estimated from combined output. Solar generation follows sunlight and cloud cover.");
             yield return new KeyValuePair<string, string>(Solar + "[RunningCost]", "Running cost");
+            yield return new KeyValuePair<string, string>($"Infoviews.INFOVIEW[{WindMapSystem.InfoviewId}]", WindMapName);
+            yield return new KeyValuePair<string, string>($"Infoviews.INFOMODE[{WindMapSystem.InfoviewId}]", WindMapName);
+            yield return new KeyValuePair<string, string>($"Infoviews.INFOMODE_TOOLTIP[{WindMapSystem.InfoviewId}]",
+                "See where the wind is strong at turbine height.");
+            foreach (var (key, text) in new[]
+            {
+                ("Title", WindMapName), ("Height", "Height"),
+                ("Metres", "{HEIGHT} m"), ("Rotor", "Rotor: {HEIGHT} m"), ("Speed", "Wind speed (km/h)"), ("Shadow", "Wind shadow"),
+                ("Close", "Turn off wind map"), ("CloseSymbol", "×"), ("Unavailable", "Wind map unavailable")
+            })
+                yield return new KeyValuePair<string, string>($"DynamicWindSolar.WINDMAP[{key}]", text);
+
             yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Title]", "IMPORTANT: less wind power");
             yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Intro]", $"Version 1.2 adds wind shadow. Turbines standing behind each other now get less wind.");
             yield return new KeyValuePair<string, string>("DynamicWindSolar.NOTICE[Impact]", "In this city right now: {LOSS}");

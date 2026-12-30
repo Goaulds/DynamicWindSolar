@@ -117,6 +117,8 @@ export function TurbineInfo(data: TurbineData) {
 
     if (!Array.isArray(data.curve)) return null;
     const wind = data.windUnknown ? null : data.wind;
+    const status = data.status === "Light wind" && data.windEfficiency != null && data.windEfficiency > 80
+        ? "Near full power" : data.status;
     const mixedOutput = data.solar?.rated != null && (data.rated ?? 0) > 0;
     const outputTooltip = mixedOutput
         ? translate("DynamicWindSolar.SOLAR[MixedOutputTooltip]") ?? undefined
@@ -124,7 +126,7 @@ export function TurbineInfo(data: TurbineData) {
 
     return (
         <InfoSection disableFocus>
-            <InfoRow left="Turbine status" right={data.status} />
+            <InfoRow left="Turbine status" right={status} />
             {data.reason && <div className={styles.reason}>{data.reason}</div>}
             {data.restartMinute != null && <InfoRow left="Forecast restart" right={forecastTime(data.restartMinute)} />}
             <InfoRow left="Wind at turbine height" right={reading(wind, 1, " km/h")}

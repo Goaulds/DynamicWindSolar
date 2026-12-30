@@ -15,6 +15,7 @@ namespace DynamicWindSolar.Systems
         internal struct SolarUpgrades
         {
             internal int PlantRating, AssistRating;
+            internal long InstalledSolar, InactiveWindRating;
             internal bool TrackerInstalled, TrackerEnabled, HasPanels;
             internal SolarPoweredData Combined;
             internal WindPoweredData CombinedWind;
@@ -83,6 +84,7 @@ namespace DynamicWindSolar.Systems
             if (EntityManager.HasComponent<SolarPoweredData>(prefab))
             {
                 upgrades.Combined = EntityManager.GetComponentData<SolarPoweredData>(prefab);
+                upgrades.InstalledSolar = math.max(0, upgrades.Combined.m_Production);
                 upgrades.HasPanels = upgrades.Combined.m_Production > 0;
             }
             bool turbine = includeWind && EntityManager.HasComponent<WindPoweredData>(prefab);
@@ -110,12 +112,19 @@ namespace DynamicWindSolar.Systems
                     upgrades.TrackerInstalled = true;
                     upgrades.TrackerEnabled |= active;
                 }
-                if (active && turbine && EntityManager.HasComponent<WindPoweredData>(upgradePrefab))
-                    upgrades.CombinedWind.Combine(EntityManager.GetComponentData<WindPoweredData>(upgradePrefab));
+                if (turbine && EntityManager.HasComponent<WindPoweredData>(upgradePrefab))
+                {
+                    var wind = EntityManager.GetComponentData<WindPoweredData>(upgradePrefab);
+                    if (active)
+                        upgrades.CombinedWind.Combine(wind);
+                    else
+                        upgrades.InactiveWindRating += math.max(0, wind.m_Production);
+                }
                 if (EntityManager.HasComponent<SolarPoweredData>(upgradePrefab))
                 {
                     var solar = EntityManager.GetComponentData<SolarPoweredData>(upgradePrefab);
                     int rated = math.max(0, solar.m_Production);
+                    upgrades.InstalledSolar += rated;
                     upgrades.HasPanels |= rated > 0;
                     if (!active)
                         continue;

@@ -103,6 +103,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.TurbineInfo);
+#endif
             if (FeatureFailures.Disabled(Feature.TurbinePanel))
                 return;
             try
@@ -138,6 +141,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnProcess()
         {
+#if TESTCONTROL
+            TestDiary.MarkSystem(TestDiary.DiarySystem.TurbineInfo);
+#endif
             if (FeatureFailures.Disabled(Feature.TurbinePanel) || m_Turbines.SaveInProgress || !m_Turbines.WindReady)
                 return;
             try
@@ -321,7 +327,7 @@ namespace DynamicWindSolar.Systems
             writer.Write(m_Reason ?? string.Empty);
             writer.PropertyName("windUnknown");
             writer.Write(!math.isfinite(m_WindNow));
-            WriteSpeed(writer, "wind", m_WindNow * (1f + m_LocalWind.Gust));
+            WriteKnown(writer, "wind", DisplayedWindSpeed(m_LocalWind, m_HeightMultiplier));
             double efficiency = m_Turbines.LocalWindEnabled(Mod.Options)
                 ? (m_RatedWind > 0 ? 100 * m_WindOutput / m_RatedWind : double.NaN)
                 : m_WindFraction * 100f;
@@ -366,6 +372,9 @@ namespace DynamicWindSolar.Systems
             }
             writer.ArrayEnd();
         }
+
+        internal static float DisplayedWindSpeed(TurbineWind wind, float heightMultiplier) =>
+            WindSystemExtension.ToKilometresPerHour(wind.StormWind * (1f + wind.Gust) * heightMultiplier);
 
         private void WriteSpeed(IJsonWriter writer, string name, float speed) =>
             WriteKnown(writer, name, WindSystemExtension.ToKilometresPerHour(speed * m_HeightMultiplier));

@@ -160,7 +160,13 @@ namespace DynamicWindSolar.Systems
                 Mod.Log.Error($"Solar Tracker registration failed. {failure}");
         }
 
-        protected override void OnUpdate() => TryRegister();
+        protected override void OnUpdate()
+        {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.TrackerPrefab);
+#endif
+            TryRegister();
+        }
 
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
@@ -179,6 +185,9 @@ namespace DynamicWindSolar.Systems
 
         public void PreSerialize(Context context)
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.TrackerPrefab);
+#endif
             if (Mod.Options == null || m_SaveBoundsEntity != Entity.Null ||
                 !TryFind(Tracker, out BuildingExtensionPrefab tracker) || !m_Prefabs.TryGetEntity(tracker, out var entity) ||
                 !IsLivePrefab(entity) || !EntityManager.HasComponent<ObjectGeometryData>(entity))
@@ -300,6 +309,12 @@ namespace DynamicWindSolar.Systems
         }
 
         // SerializerSystem completes ECS reads before returning. The MainLoop hook also handles a failed Serialize phase.
-        protected override void OnUpdate() => m_Tracker.RestoreBounds();
+        protected override void OnUpdate()
+        {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.TrackerRestore);
+#endif
+            m_Tracker.RestoreBounds();
+        }
     }
 }

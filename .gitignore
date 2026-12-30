@@ -1,9 +1,3 @@
 node_modules/
 bin/
 obj/
-
-Library/
-UI/types/
-node_modules/
-bin/
-obj/

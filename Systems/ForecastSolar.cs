@@ -236,15 +236,12 @@ namespace DynamicWindSolar.Systems
 
         private static void RefreshSnowOutlook(SolarSnow.Outlook outlook, bool enabled, Settings settings,
             ForecastWeather weather, ForecastRun run, double day, double clock, float latitude, float dayOfYear,
-            int daysPerYear, bool fixedDaylight, SolarLight fixedSun, float penalty)
+            int daysPerYear, bool fixedDaylight, SolarLight fixedSun, float penalty, double days = 1)
         {
-            outlook.Enabled = enabled;
-            if (!enabled)
-                return;
-
-            for (int i = 0; i < outlook.WeatherSteps.Length; i++)
+            outlook.StepCount = enabled ? math.min(outlook.WeatherSteps.Length, (int)math.ceil(days * SolarSnow.StepsPerDay)) : 0;
+            for (int i = 0; i < outlook.StepCount; i++)
             {
-                double offset = (i + 0.5) / outlook.WeatherSteps.Length;
+                double offset = (i + 0.5) / SolarSnow.StepsPerDay;
                 weather.Sample(settings, run, day + offset, offset, out float clouds, out var snow, true);
                 var light = fixedDaylight ? fixedSun : SolarTracking.FromSine(
                     ForecastSunSine(latitude, dayOfYear, clock, daysPerYear, offset));

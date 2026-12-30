@@ -43,7 +43,11 @@ namespace DynamicWindSolar.Systems
             if (!math.isfinite(date))
                 return new float3(1f, 0f, float.NaN);
             if (!m_HasLocation)
-                return new float3(1f + 0.12f * math.cos(2f * math.PI * (date - 0.04f)), 0f, float.NaN);
+            {
+                // Wind peaks in midwinter: January in the north, July in the south.
+                float winter = m_Latitude < 0f ? 0.54f : 0.04f;
+                return new float3(1f + 0.12f * math.cos(2f * math.PI * (date - winter)), 0f, float.NaN);
+            }
 
             float month = date * m_Months.Length - 0.5f;
             int left = (int)math.floor(month);

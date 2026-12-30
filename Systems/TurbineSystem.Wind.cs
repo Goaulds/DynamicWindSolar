@@ -293,6 +293,76 @@ namespace DynamicWindSolar.Systems
         }
 
 #if TESTCONTROL
+        internal void LogWindFieldTurbines(NativeArray<Wind> oldMap, NativeArray<Wind> newMap, uint frame, float angle)
+        {
+            var settings = Mod.Options;
+            bool local = LocalWindEnabled(settings);
+            bool shadow = local && settings.WindShadow;
+            float shadowStrength = WindFarm.Strength(settings);
+            float cutOutMultiplier = settings.StormControl && !FeatureFailures.Disabled(Feature.Storm)
+                ? CutOutMultiplier(settings) : 0f;
+            var terrain = shadow ? ReadWakeTerrain() : default;
+            CompleteWindMapSiteReads();
+            using var entities = m_Turbines.ToEntityArray(Allocator.Temp);
+            var sites = new List<WindSite>();
+            var efficiencies = new List<float>();
+            foreach (Entity entity in entities)
+            {
+                if (!TryReadWindSite(entity, oldMap, local: true, out var site) || site.Production <= 0)
+                    continue;
+                sites.Add(site);
+                efficiencies.Add(ForecastSystem.ReadEfficiency(EntityManager, entity, !site.Active, this));
+            }
+
+            var old = Sample();
+            for (int i = 0; i < sites.Count; i++)
+            {
+                WindSite site = sites[i];
+                site.Wind = WindSystemExtension.MeasureWindVector(site.Position, newMap);
+                sites[i] = site;
+            }
+            var updated = Sample();
+            for (int i = 0; i < sites.Count; i++)
+            {
+                Entity entity = sites[i].Entity;
+                Mod.Log.Info(FormattableString.Invariant(
+                    $"Test control | wind turbine {entity.Index}:{entity.Version} | old/new wind={old[i].Speed:F2}/{updated[i].Speed:F2} km/h, estimated wind output={old[i].Megawatts:F3}/{updated[i].Megawatts:F3} MW"));
+            }
+
+            (float Speed, double Megawatts)[] Sample()
+            {
+                WindFarm.Geometry geometry = null;
+                if (shadow)
+                {
+                    var farm = new WindFarm();
+                    foreach (var site in sites)
+                        farm.Add(new WindFarm.Site(site.Entity, AtTerrain(site.Position, ref terrain),
+                            WakeDimensions(site.Entity, site.Prefab), site.Wind, angle));
+                    farm.Update();
+                    geometry = farm.Live(angle);
+                }
+                var results = new (float, double)[sites.Count];
+                var activity = new float[sites.Count];
+                for (int step = 0; step < sites.Count; step++)
+                {
+                    int i = geometry == null ? step : geometry.Order[step];
+                    var site = sites[i];
+                    float ambient = math.length(site.Wind);
+                    var wind = local ? WindAt(settings, site.Position, ambient,
+                        geometry?.Deficit(i, activity, shadowStrength) ?? 0f, frame, usual: false) :
+                        new TurbineWind(ambient, 0f, 0f, 1f);
+                    float cutOut = site.BaseRated * cutOutMultiplier;
+                    float factor = cutOut > 0f && math.isfinite(wind.StormWind) ? StormThrottle(wind.StormWind, cutOut) : 1f;
+                    float efficiency = efficiencies[i];
+                    activity[i] = efficiency > 0f && ambient > 0f && site.Rated > 0f ? factor : 0f;
+                    double output = efficiency == 0f ? 0 :
+                        site.Production * (double)wind.Fraction(site.Rated) * efficiency * factor / ForecastSystem.UnitsPerMegawatt;
+                    results[i] = (WindSystemExtension.ToKilometresPerHour(wind.StormWind * (1f + wind.Gust)), output);
+                }
+                return results;
+            }
+        }
+
         private (bool Differences, bool Gusts, bool Shadow, int Strength, bool Noise)? m_LoggedWindSettings;
         private double? m_WindSummaryAt;
 

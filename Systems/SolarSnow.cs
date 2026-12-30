@@ -41,15 +41,14 @@ namespace DynamicWindSolar.Systems
         // A shared half-hour weather grid keeps every forecast consumer on the same timeline.
         internal sealed class Outlook
         {
-            internal readonly Weather[] WeatherSteps = new Weather[StepsPerDay];
-            internal bool Enabled;
+            internal readonly Weather[] WeatherSteps;
+            internal int StepCount;
+
+            internal Outlook(int days = 1) => WeatherSteps = new Weather[days * StepsPerDay];
 
             internal float Advance(float cover, double fromHours, double toHours, float heightCorrection, bool tracked)
             {
-                if (!Enabled)
-                    return cover;
-
-                double end = math.min(toHours, 24.0);
+                double end = math.min(toHours, StepCount * StepHours);
                 while (fromHours < end)
                 {
                     int step = (int)(fromHours / StepHours);

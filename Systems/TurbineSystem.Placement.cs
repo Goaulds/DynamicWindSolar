@@ -31,7 +31,7 @@ namespace DynamicWindSolar.Systems
             private uint m_LastFarmWindRevision;
             private (float3 Position, Entity Prefab, Entity Original, uint Farm, uint Weather, uint Storm, uint Settings, uint? Outlook, bool Shadow)?
                 m_LastEstimateInputs;
-            private (float Now, float Usual, double NowMegawatts, double UsualMegawatts, double OtherMegawatts,
+            private (float Now, bool InWake, float Usual, double NowMegawatts, double UsualMegawatts, double OtherMegawatts,
                 ForecastSystem.PlacementOutlook? Outlook) m_LastEstimate;
 
             internal void Clear()
@@ -49,7 +49,7 @@ namespace DynamicWindSolar.Systems
                 m_LastDeleting.Clear();
             }
 
-            internal (float Now, float Usual, double NowMegawatts, double UsualMegawatts, double OtherMegawatts,
+            internal (float Now, bool InWake, float Usual, double NowMegawatts, double UsualMegawatts, double OtherMegawatts,
                 ForecastSystem.PlacementOutlook? Outlook) Estimate(
                 TurbineSystem turbines, ForecastSystem forecast, Settings settings,
                 Entity entity, Entity original, Entity prefab, float3 position, HashSet<Entity> deleting, bool shadow)
@@ -155,7 +155,7 @@ namespace DynamicWindSolar.Systems
                     m_FarmRevision++;
             }
 
-            private (float Now, float Usual, double NowMegawatts, double UsualMegawatts, double OtherMegawatts,
+            private (float Now, bool InWake, float Usual, double NowMegawatts, double UsualMegawatts, double OtherMegawatts,
                 ForecastSystem.PlacementOutlook? Outlook) Calculate(
                 TurbineSystem turbines, ForecastSystem forecast, Settings settings, Entity entity, Entity original,
                 Entity prefab, float3 position, HashSet<Entity> deleting, bool shadow)
@@ -171,14 +171,14 @@ namespace DynamicWindSolar.Systems
                     UpgradeUtils.TryGetCombinedComponent(entities, original, prefab, out WindPoweredData upgraded))
                     rated = upgraded;
                 if (rated.m_Production <= 0 || !math.isfinite(rated.m_MaximumWind) || rated.m_MaximumWind <= 0f)
-                    return (float.NaN, float.NaN, 0, 0, 0, null);
+                    return (float.NaN, false, float.NaN, 0, 0, 0, null);
 
                 var terrain = turbines.ReadWakeTerrain();
                 position = AtTerrain(position, ref terrain);
                 var map = WindSystemExtension.ReadWindMap(turbines.m_Wind);
                 float2 vector = WindSystemExtension.MeasureWindVector(position, map);
                 if (!math.all(math.isfinite(vector)))
-                    return (float.NaN, float.NaN, 0, 0, 0, null);
+                    return (float.NaN, false, float.NaN, 0, 0, 0, null);
                 var weather = turbines.m_Weather;
                 float angle = weather.DirectionChange;
                 float ambient = math.length(vector);
@@ -193,7 +193,7 @@ namespace DynamicWindSolar.Systems
                 var outlook = forecast.GetPlacementOutlook(settings, candidate, baseWind, rated, heightMultiplier,
                     wind.m_MaximumWind * cutOutMultiplier, original, deleting);
                 if (!shadow)
-                    return (float.NaN, float.NaN, 0, 0, 0, outlook);
+                    return (float.NaN, false, float.NaN, 0, 0, 0, outlook);
 
                 var season = weather.ReadSeasonalClimate().Sample(weather.ClimateDate);
                 var (prevailingStrength, prevailingAngle) = WeatherModel.PrevailingWind(settings, season);
@@ -233,6 +233,7 @@ namespace DynamicWindSolar.Systems
                 float usualShaded = usualWind.Fraction(rated.m_MaximumWind) * SteadyActivity(usualWind.StormWind, cutOut);
                 double ratedMegawatts = rated.m_Production / ForecastSystem.UnitsPerMegawatt;
                 return (TurbineWind.ShadowImpact(nowWind.UnshadedFraction(rated.m_MaximumWind) * unshaded, shaded),
+                    nowSquared > 0f,
                     TurbineWind.ShadowImpact(usualWind.UnshadedFraction(rated.m_MaximumWind) * SteadyActivity(usualWind.Ambient, cutOut),
                         usualShaded),
                     ratedMegawatts * shaded, ratedMegawatts * usualShaded,

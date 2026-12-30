@@ -30,6 +30,8 @@ namespace DynamicWindSolar.Systems
         private readonly Dictionary<Entity, RotorGeometry> m_RotorGeometry = new Dictionary<Entity, RotorGeometry>();
         private readonly HashSet<Entity> m_RotorFallbackLogged = new HashSet<Entity>();
 
+        internal static float EstimateRotorDiameter(float height) => math.clamp(0.65f * height, 5f, 250f);
+
         internal TerrainHeightData ReadWakeTerrain() => m_Terrain.GetHeightData();
 
         internal static float3 AtTerrain(float3 position, ref TerrainHeightData terrain)
@@ -85,7 +87,7 @@ namespace DynamicWindSolar.Systems
             var bounds = hasBounds ? EntityManager.GetComponentData<ObjectGeometryData>(prefab).m_Bounds : default;
             float top = hasBounds && math.isfinite(bounds.max.y) && bounds.max.y > 0f ? bounds.max.y : 80f;
             float width = hasBounds ? math.cmax(bounds.max.xz - bounds.min.xz) : 0f;
-            float diameter = math.isfinite(width) && width > 0f ? math.clamp(width, top * 0.3f, top * 1.5f) : 0.65f * top;
+            float diameter = math.isfinite(width) && width > 0f ? math.clamp(width, top * 0.3f, top * 1.5f) : EstimateRotorDiameter(top);
             geometry = new RotorGeometry(top, top, math.clamp(diameter, 5f, 250f), false);
             if (EntityManager.HasBuffer<SubMesh>(prefab))
             {

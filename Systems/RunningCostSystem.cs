@@ -124,6 +124,9 @@ namespace DynamicWindSolar.Systems
 
         public void PreSerialize(Context context)
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.Costs);
+#endif
             ReleaseCosts(forSave: true);
             m_RefreshPending = m_Loaded && IsActive(Mod.Options);
         }
@@ -166,6 +169,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.Costs);
+#endif
             if (!SaveInProgress && m_Turbines.WindReady)
                 UpdateCosts();
         }
@@ -733,6 +739,12 @@ namespace DynamicWindSolar.Systems
 
         public override int GetUpdateOffset(SystemUpdatePhase phase) => m_Costs.GetUpdateOffset(phase);
 
-        protected override void OnUpdate() => m_Costs.CheckUsageOwnership();
+        protected override void OnUpdate()
+        {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.CostOwner);
+#endif
+            m_Costs.CheckUsageOwnership();
+        }
     }
 }

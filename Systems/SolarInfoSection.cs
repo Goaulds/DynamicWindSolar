@@ -65,6 +65,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.SolarInfo);
+#endif
             if (m_Failed)
                 return;
             try
@@ -85,6 +88,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnProcess()
         {
+#if TESTCONTROL
+            TestDiary.MarkSystem(TestDiary.DiarySystem.SolarInfo);
+#endif
             if (m_Failed || m_Turbines.SaveInProgress)
                 return;
             try

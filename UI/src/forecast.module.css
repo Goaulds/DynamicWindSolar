@@ -11,12 +11,6 @@
     color: #f1f7fa;
 }
 
-.windIcon {
-    width: 22rem;
-    height: 22rem;
-    flex-shrink: 0;
-}
-
 .badge {
     position: absolute;
     top: 0rem;
@@ -39,522 +33,1021 @@
 .panel {
     position: absolute;
     top: 44rem;
-    left: 0rem;
+    left: 0;
     width: 420rem;
-    max-height: 78vh;
+    max-width: 46vw;
+    max-height: calc(100vh - 167rem);
     z-index: 20;
     color: #f1f7fa;
-    background-color: #233540;
+    background-color: #131d25;
+    border: 1rem solid #a6d9ef27;
+    border-radius: 9rem;
+}
+
+.panelLowerEdge {
+    position: fixed;
+    /* The bottom toolbar is 100rem high, plus 12rem of clearance, at the game's UI scale. */
+    bottom: 112rem;
+    pointer-events: none;
 }
 
 .content {
-    max-height: calc(78vh - 44rem);
-    overflow-y: auto;
-    background-color: var(--panelColorNormal, #233540);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    background: linear-gradient(155deg, #30444e, #233540 65%, #202f3b);
     font-size: 13rem;
 }
 
-.section {
-    padding: 9rem 12rem;
-    border-bottom: 1rem solid #788d9a;
+.scroll {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 215rem);
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
 }
 
-.forecastUpdate {
-    margin: 8rem 12rem 0rem 12rem;
-    font-size: 11rem;
-    color: #c0d0da;
-}
-
-.heading {
-    margin: 0rem 0rem 5rem 0rem;
-    font-size: 15rem;
+.panelTitle {
+    display: flex;
+    align-items: center;
+    color: #79d6ef;
+    font-size: 14rem;
     font-weight: bold;
+    text-transform: uppercase;
 }
 
-.heading .secondary {
-    margin-left: 4rem;
-    font-size: 11rem;
-    font-weight: normal;
+.titleText {
+    margin: 0 8rem 0 16rem;
 }
 
-.secondary,
-.chartKey {
-    color: #c0d0da;
+.warningButton {
+    width: 24rem;
+    height: 24rem;
+    background-color: #13536b;
+    border: 1rem solid #58bad294;
+    border-radius: 5rem;
 }
 
 .icon {
     display: block;
-    width: 16rem;
-    height: 16rem;
+    width: 15rem;
+    height: 15rem;
     flex-shrink: 0;
 }
 
-.alertTitle {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
+.button .icon,
+.panelTitle > .icon {
+    width: 20rem;
+    height: 20rem;
 }
 
-.alertTitle .icon {
-    margin-right: 5rem;
+.section {
+    padding: 5rem 16rem;
+    border-bottom: 1rem solid #91b4ca35;
 }
 
-.chart {
-    display: flex;
-    flex-direction: row;
-    margin-top: 6rem;
+.section p {
+    margin: 0 0 6rem;
 }
 
-.axis {
-    position: relative;
-    width: 52rem;
-    flex-shrink: 0;
-    font-size: 12rem;
-    color: #c0d0da;
-}
-
-.axisTop,
-.axisMiddle,
-.axisBottom,
-.axisSpeed,
-.axisTime {
-    position: absolute;
-    right: 6rem;
-    height: 16rem;
+.heading {
+    margin: 0;
+    font-size: 13rem;
+    font-weight: bold;
     line-height: 16rem;
+}
+
+.secondary {
+    color: #c0d0da;
+    font-size: 11rem;
+}
+
+.current {
+    padding: 5rem 16rem 0;
+}
+
+.now {
+    margin-left: 8rem;
+    color: #c0d0da;
+    font-size: 11rem;
+    font-variant-numeric: tabular-nums;
+    text-transform: none;
     white-space: nowrap;
 }
 
-.axisTop {
-    top: 14rem;
+.gauge {
+    min-width: 0;
+    padding: 5rem 0;
+    border-bottom: 1rem solid #91b4ca35;
 }
 
-.axisMiddle {
-    top: 64rem;
+.gauge .heading {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    text-transform: uppercase;
 }
 
-.axisBottom {
-    top: 110rem;
+.gauge .heading .icon {
+    color: var(--gauge-color);
+    margin-right: 6rem;
 }
 
-.axisSpeed,
-.axisTime {
+.gauge[data-kind="wind"] {
+    --gauge-color: #70d6f1;
+}
+
+.gauge[data-kind="solar"] {
+    --gauge-color: #ffc96a;
+}
+
+.gauge[data-kind="battery"] {
+    --gauge-color: #b5f484;
+}
+
+.cityMeter {
+    padding: 3rem 0;
+    border-bottom: 1rem solid #91b4ca35;
+}
+
+.cityMeter .heading {
+    font-size: 12rem;
+    line-height: 15rem;
+    text-transform: uppercase;
+}
+
+.cityTrack {
+    position: relative;
+    height: 8rem;
+    margin-top: 3rem;
+}
+
+.cityTrack .pointer {
+    top: -3rem;
+    border-left-width: 5rem;
+    border-right-width: 5rem;
+    border-top-width: 7rem;
+}
+
+.cityReadings {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-top: 2rem;
+    color: #e4edf1;
+    font-size: 11rem;
+    line-height: 14rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.cityReadings > :nth-child(2) {
+    margin-left: 6rem;
+    text-align: right;
+}
+
+.wastedPower {
+    color: #ffc078;
+    font-size: 11rem;
+    line-height: 14rem;
+    margin-top: 3rem;
+}
+
+.readingAmount,
+.productionReading {
+    white-space: nowrap;
+}
+
+.productionReading {
     display: flex;
     flex-direction: row;
     align-items: center;
 }
 
-.axisSpeed {
-    top: 128rem;
+.inlineRow {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
 }
 
-.axisSpeed .icon {
-    width: 14rem;
-    height: 14rem;
+.tradeSeparator {
+    margin: 0 4rem;
+}
+
+.productionReading .powerIndicator {
+    margin-left: 3rem;
+}
+
+.tradeFlow {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.tradeFlow .icon {
+    height: 8rem;
+}
+
+.gauge[data-off="true"] {
+    --gauge-color: #a3b0b7;
+}
+
+.gaugeBands {
+    display: flex;
+    height: 100%;
+}
+
+.gaugeBand {
+    flex: 1 1 0;
+    height: 100%;
+}
+
+.gaugeBand + .gaugeBand {
+    margin-left: 1rem;
+}
+
+.tradeZero {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 1rem;
+    background-color: #e4edf1;
+}
+
+.gaugeTrack {
+    position: relative;
+    height: 12rem;
+    margin-top: 23rem;
+    border-radius: 1rem;
+    box-shadow: inset 0 1rem #ffffff38, 0 1rem 2rem #0e1720ab;
+}
+
+.gaugeTrack[data-storm-stop="true"]::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    border: 1rem solid #f08078;
+    border-radius: 1rem;
+    pointer-events: none;
+}
+
+.stormNote {
+    color: #ffdc9e;
+    font-size: 11rem;
+    line-height: 16rem;
+}
+
+.stormNote[data-storm-stop="true"] {
+    color: #ffb6ae;
+}
+
+.gaugeShade,
+.pointer,
+.gaugeValue {
+    position: absolute;
+}
+
+.gaugeShade {
+    top: 0;
+    bottom: 0;
+    background-color: #14222db0;
+    transition: left 0.35s ease-out, width 0.35s ease-out;
+}
+
+.pointer {
+    top: -3rem;
+    width: 0;
+    height: 0;
+    transform: translateX(-50%);
+    border-left: 6rem solid transparent;
+    border-right: 6rem solid transparent;
+    border-top: 9rem solid #fff;
+}
+
+.gaugeValue {
+    top: -22rem;
+    display: block;
+    text-align: center;
+    transform: translateX(-50%);
+    font-size: 13rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.gaugeTrend {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 100%;
+    display: flex;
+    align-items: center;
+    margin-left: 2rem;
+}
+
+.current [data-power-tone="green"] {
+    color: #b6ecab;
+}
+
+.current [data-power-tone="orange"] {
+    color: #ffba80;
+}
+
+.current [data-power-tone="grey"] {
+    color: #a3b0b7;
+}
+
+.powerIndicator,
+.flowIndicator {
+    display: flex;
+    align-items: center;
+}
+
+.powerIndicator .icon {
+    width: 12rem;
+    height: 12rem;
+}
+
+.gaugeFlow {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    pointer-events: none;
+}
+
+.gaugeFlow[data-side="right"] {
+    margin-left: 8rem;
+}
+
+.gaugeFlow[data-side="left"] {
+    margin-left: -8rem;
+    transform: translateX(-100%);
+}
+
+.flowIndicator {
+    animation: flowPulse 1.5s ease-in-out infinite;
+}
+
+.flowIndicator[data-paused="true"] {
+    animation-play-state: paused;
+}
+
+.flowIndicator[data-power-tone="green"] {
+    color: #e0ffcf;
+}
+
+.flowIndicator[data-power-tone="orange"] {
+    color: #ffe1c1;
+}
+
+.flowIndicator .icon {
+    width: 9rem;
+    height: 10rem;
+}
+
+@keyframes flowPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.65; }
+}
+
+.batteryOutlook[data-tone="green"] {
+    color: #b6ecab;
+}
+
+.batteryOutlook[data-tone="amber"] {
+    color: #ffdc9e;
+}
+
+.batteryOutlook[data-tone="red"] {
+    color: #ffb6ae;
+}
+
+.batteryStatus {
+    color: #c9dbe5;
+    font-size: 11rem;
+    line-height: 16rem;
+}
+
+.batteryRate {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.batteryRate .powerIndicator {
     margin-right: 3rem;
 }
 
-.axisTime {
-    top: 146rem;
+.batteryDuration {
+    margin-left: 4rem;
 }
 
-.timeline {
+.batteryOutlook > span {
+    min-width: 0;
+}
+
+.batteryOutlook {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    color: #a3b0b7;
+}
+
+.batteryOutlook .icon {
+    width: 12rem;
+    height: 12rem;
+    margin-right: 4rem;
+}
+
+.gaugeLimits {
     position: relative;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    min-width: 0;
+    color: #c9dbe5;
+    font-size: 11rem;
+    line-height: 16rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    margin-top: 3rem;
+}
+
+.gaugeNotes {
+    flex: 0 0 100%;
+    display: flex;
     overflow: hidden;
-    flex: 1 1 0rem;
-    height: 164rem;
+}
+
+.gaugeNotes[data-inline="true"] {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    overflow: visible;
+}
+
+.noteContent {
+    display: flex;
+    flex-direction: row;
+    flex-shrink: 0;
+}
+
+.gaugeNotes[data-inline="false"] .noteContent {
+    flex-wrap: wrap;
+    width: 100%;
+}
+
+.notePart {
+    flex-shrink: 0;
+}
+
+.notePart,
+.cause {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+}
+
+.noteSeparator {
+    margin: 0 5rem;
+}
+
+.cause .icon {
+    width: 11rem;
+    height: 11rem;
+    margin-right: 3rem;
+}
+
+.tooltip {
+    display: flex;
+    flex-direction: column;
+    width: 230rem;
+}
+
+.tooltipTitle {
+    font-weight: bold;
+}
+
+.tooltip > * + * {
+    margin-top: 2rem;
+}
+
+.tooltipRow {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+}
+
+.tooltipRow > span + span {
+    margin-left: 8rem;
+    text-align: right;
+}
+
+.windReading,
+.prevailing {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+}
+
+.direction {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 17rem;
+    height: 16rem;
+    margin-left: 3rem;
+    text-align: center;
+    color: #9ce7f3;
+}
+
+.direction .icon {
+    width: 17rem;
+    height: 16rem;
+}
+
+.alerts {
+    padding: 5rem 16rem 0;
+}
+
+.alerts > * + * {
+    margin-top: 4rem;
+}
+
+.alert {
+    display: flex;
+    align-items: center;
+    min-height: 27rem;
+    padding: 3rem 8rem;
+    border-left: 3rem solid currentColor;
+    border-radius: 1rem 4rem 4rem 1rem;
+    font-size: 12rem;
+    line-height: 15rem;
+}
+
+.alert .icon {
+    flex-shrink: 0;
+    margin-right: 7rem;
+}
+
+.alert span {
+    flex: 1;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
+.danger {
+    color: #ffb6ae;
+    background: #b8534f42;
+}
+
+.amber {
+    color: #ffdc9e;
+    background: #ad7a3838;
+}
+
+.front {
+    color: #bae7f8;
+    background: #61b0d12b;
+}
+
+.cloudy {
+    color: #dae6ee;
+    background: #8fa9bd2e;
+}
+
+.chart {
+    padding: 5rem 16rem;
+}
+
+.chartHeader,
+.legend,
+.legendItem {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+}
+
+.chartHeader {
+    justify-content: space-between;
+    margin-bottom: 5rem;
+}
+
+.chartHeader .heading {
+    text-transform: uppercase;
+}
+
+.legend {
+    color: #d7e5ed;
+    font-size: 11rem;
+}
+
+.legend > * {
+    margin-left: 9rem;
+}
+
+.legend i {
+    width: 7rem;
+    height: 7rem;
+    margin-right: 4rem;
+}
+
+.legend .batteryKey {
+    width: 11rem;
+    height: 2rem;
+    background: #b5f484;
+}
+
+.plotUnits,
+.chartBody {
+    color: #c9dbe5;
+    font-size: 10rem;
+    line-height: 12rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.plotUnits {
+    margin: 0 0 3rem 9rem;
+}
+
+.chartBody {
+    position: relative;
+    margin: 0 36rem 0 34rem;
+}
+
+.periodLabels {
+    position: relative;
+}
+
+.periodLabel {
+    position: absolute;
+    width: 24%;
+    transform: translateX(-50%);
+    text-align: center;
+    line-height: 13rem;
+    white-space: nowrap;
+    border-bottom: 2rem solid currentColor;
+    color: #bae7f8;
+}
+
+.periodLabel[data-weather="Storm"] {
+    color: #ffb6ae;
+}
+
+.periodLabel[data-weather="Calm"],
+.calmLabel {
+    color: #ffdc9e;
 }
 
 .plot {
+    position: relative;
+    overflow: hidden;
+    background: #13252f;
+    box-shadow: inset 1rem 0 #91b4ca80, inset 0 1rem #91b4ca70, inset 0 -1rem #91b4ca70;
+}
+
+.chartMessage {
     position: absolute;
-    top: 22rem;
-    left: 0rem;
-    right: 0rem;
-    height: 100rem;
-    background-color: #15252f;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #c9dbe5;
+    pointer-events: none;
+}
+
+.shade,
+.column,
+.batteryLine {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+}
+
+.shade,
+.gridMiddle,
+.batteryLine {
+    pointer-events: none;
+}
+
+.shade {
+    background: #427fa06e;
+}
+
+.shade[data-weather="Calm"] {
+    background: #89552186;
+}
+
+.shade[data-weather="Storm"] {
+    background: #81545c9c;
+}
+
+.gridMiddle {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+    height: 1rem;
+    background: #91b4ca55;
 }
 
 .column {
-    position: absolute;
-    top: 0rem;
-    height: 122rem;
-    transition: left 1s linear;
+    transition: left 0.35s linear;
 }
 
 .columnContent {
     display: flex;
     flex-direction: column;
-}
-
-.event {
-    display: flex;
-    flex-direction: row;
-    height: 20rem;
-    margin-bottom: 2rem;
-    align-items: center;
-}
-
-.event .icon {
-    margin-left: 1rem;
-}
-
-.front {
-    background-color: #c4e7f2;
-}
-
-.storm {
-    background-color: #ff9a5c;
-}
-
-.partialStorm,
-.intervalStorm {
-    background-color: #ffcfad;
-}
-
-.bars {
-    position: relative;
-    display: flex;
-    flex-direction: column;
     justify-content: flex-end;
-    margin-right: 1rem;
+    position: relative;
+    height: 100%;
+    margin: 0 1rem 0 0;
+}
+
+.windColumn {
+    background: #70d6f1;
+}
+
+.solarColumn {
+    background: #ffc96a;
 }
 
 .missingPower {
     position: absolute;
-    top: 2rem;
-    left: 25%;
-    right: 25%;
-    z-index: 1;
-    text-align: center;
-    color: #ffffff;
-    background-color: #21323f;
+    bottom: 2rem;
+    left: 2rem;
 }
 
-.bars .wind,
-.bars .solar {
-    flex-shrink: 0;
-    transition: height 1s linear;
+.batteryLine {
+    width: 100%;
+    height: 100%;
 }
 
-.gridTop,
-.gridMiddle {
+.axisRow {
     position: absolute;
-    left: 0rem;
-    right: 0rem;
-    height: 1rem;
-    background-color: rgba(241, 247, 250, 0.35);
+    left: -33rem;
+    right: -35rem;
+    display: flex;
+    justify-content: space-between;
+    transform: translateY(50%);
+    pointer-events: none;
 }
 
-.gridTop {
-    top: 22rem;
+.axisRow > span:first-child {
+    width: 30rem;
+    text-align: right;
 }
 
-.gridMiddle {
-    top: 72rem;
+.batteryPercent {
+    width: 31rem;
+    color: #b5f484;
 }
 
-.nowLine {
+.clockAxis {
+    position: relative;
+    height: 17rem;
+}
+
+.clockAxis span {
     position: absolute;
-    top: 22rem;
-    height: 106rem;
-    left: 0rem;
-    width: 2rem;
-    background-color: #ffffff;
-}
-
-.label,
-.nowLabel {
-    position: absolute;
-    top: 122rem;
-    font-size: 13rem;
+    top: 4rem;
+    transform: translateX(-50%);
     white-space: nowrap;
 }
 
-.label {
-    width: 44rem;
-    margin-left: -22rem;
-    text-align: center;
-    transition: left 1s linear;
+.clockStart {
+    left: 0;
 }
 
-.nowLabel {
-    left: 0rem;
-    font-weight: bold;
+.clockEnd {
+    left: 100%;
 }
 
-.tick {
-    position: absolute;
-    top: 0rem;
-    left: 22rem;
-    width: 1rem;
-    height: 5rem;
-    background-color: #c0d0da;
+.money {
+    padding: 5rem 16rem;
+    border-top: 1rem solid #91b4ca35;
+    border-bottom: 1rem solid #91b4ca35;
+    background: #1c2a34;
+    font-variant-numeric: tabular-nums;
 }
 
-.speed,
-.time {
-    height: 18rem;
-    line-height: 18rem;
-}
-
-.speed {
-    margin-top: 5rem;
-}
-
-.time {
-    color: #c0d0da;
-}
-
-.nowLabel .time {
-    color: #ffffff;
-}
-
-.keyIcon {
-    display: block;
-    padding: 1rem 3rem;
-    margin-right: 5rem;
-}
-
-.keyIcon .icon {
-    width: 14rem;
-    height: 14rem;
-}
-
-.keyEntry {
+.moneyResult {
     display: flex;
-    flex-direction: row;
     align-items: center;
-    margin-right: 14rem;
-}
-
-.readings,
-.readingValue,
-.alertHeading,
-.chartHeader,
-.legend,
-.tableRow {
-    display: flex;
-    flex-direction: row;
-}
-
-.reading {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 0rem;
-    padding-right: 4rem;
-    min-width: 0rem;
-}
-
-.reading .secondary {
-    font-size: 11rem;
-}
-
-.readingValue {
-    align-items: center;
-    font-weight: bold;
-}
-
-.direction {
-    display: block;
-    margin-left: 4rem;
-    width: 14rem;
-    text-align: center;
-    font-size: 15rem;
-    line-height: 16rem;
-}
-
-.daylight,
-.prevailing,
-.windHeightRow {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-}
-
-.daylight {
-    margin-top: 6rem;
-    font-size: 11rem;
-}
-
-.daylight .icon {
-    margin-right: 4rem;
-}
-
-.daylight .secondary,
-.prevailing strong {
-    margin-left: 7rem;
-}
-
-.prevailing {
-    margin-bottom: 5rem;
-}
-
-.windHeightRow {
-    min-height: 19rem;
-    font-size: 11rem;
-}
-
-.windNow,
-.windRange,
-.windShare {
-    text-align: right;
-    flex-shrink: 0;
-}
-
-.windNow {
-    width: 42rem;
-}
-
-.windRange {
-    width: 79rem;
-}
-
-.windShare {
-    width: 55rem;
-}
-
-.windNote {
-    margin-top: 5rem;
-    font-size: 11rem;
-}
-
-.alert {
-    padding: 4rem 0rem 4rem 6rem;
-    margin-top: 3rem;
-    border-left: 2rem solid #ffce78;
-}
-
-.alertHeading {
     justify-content: space-between;
-    align-items: center;
 }
 
-.alertHeading .secondary {
-    margin-left: 6rem;
+.moneyResult strong {
+    font-size: 17rem;
+    line-height: 22rem;
+}
+
+.cityImport {
+    margin-top: 4rem;
+    color: #c9dbe5;
     font-size: 11rem;
-    text-align: right;
-}
-
-.alertDetails {
-    font-size: 11rem;
-}
-
-.chartHeader {
-    justify-content: space-between;
-    align-items: center;
-}
-
-.legend {
-    align-items: center;
-    font-size: 12rem;
-}
-
-.swatch {
-    display: block;
-    width: 9rem;
-    height: 9rem;
-    margin-left: 7rem;
-    margin-right: 3rem;
-}
-
-.wind {
-    background-color: #70d6f1;
-}
-
-.solar {
-    background-color: #ffc96a;
-    box-sizing: border-box;
-    border-top: 1rem solid #453014;
-}
-
-.chartKey {
-    display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    margin-top: 6rem;
-    font-size: 12rem;
-}
-
-.tableRow {
-    align-items: center;
-    padding: 4rem 0rem;
-    border-bottom: 1rem solid #627783;
-    font-size: 11rem;
-}
-
-.tableHeader {
-    font-weight: bold;
-}
-
-.model {
-    flex: 1 1 0rem;
-    min-width: 0rem;
-    padding-right: 4rem;
-}
-
-.count,
-.height,
-.power,
-.status {
-    flex-shrink: 0;
-    margin-left: 3rem;
-    text-align: right;
-}
-
-.count,
-.height {
-    width: 24rem;
-}
-
-.power {
-    width: 76rem;
-}
-
-.status {
-    width: 77rem;
-}
-
-.moneyColumn {
-    width: 79rem;
-    flex-shrink: 0;
-    margin-left: 3rem;
-    text-align: right;
-}
-
-.importValue {
-    display: flex;
-    flex-direction: row;
-    align-items: baseline;
-    margin-top: 5rem;
-    font-size: 11rem;
-}
-
-.importValue strong {
-    margin-left: 6rem;
 }
 
 .surplus {
-    color: #a4e7a3;
+    color: #b6ecab;
 }
 
-.deficit {
-    color: #ffaba2;
+.loss {
+    color: #ffb6ae;
 }
 
-.throttled,
-.stopped {
-    color: #ffce78;
+.details {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    min-height: 38rem;
+    padding: 0 16rem;
+    background-color: #1f303c;
+    font-size: 13rem;
+    font-weight: bold;
+    color: #f1f7fa;
 }
 
-.nowPower {
+.expanded {
+    transform: rotate(180deg);
+}
+
+.detailBody {
+    background-color: #223540;
+}
+
+.detailTable {
+    margin-top: 5rem;
+    font-size: 11rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.detailRow {
+    display: flex;
+    align-items: center;
+    border-bottom: 1rem solid #91b4ca35;
+}
+
+.detailRow > div {
+    display: block;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    min-width: 0;
+    padding: 4rem 2rem;
+    text-align: right;
+    overflow-wrap: break-word;
+}
+
+.detailRow > div:first-child {
+    padding-left: 0;
+    text-align: left;
     white-space: nowrap;
+    overflow-wrap: normal;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-.notice {
+.detailSubrow > div:first-child {
+    padding-left: 7rem;
+}
+
+.turbineTable .detailRow > div:nth-child(4),
+.turbineTable .detailRow > div:nth-child(5) {
+    padding-left: 4rem;
+    padding-right: 4rem;
+}
+
+.turbineTable .detailRow > div[role="cell"]:nth-child(4),
+.turbineTable .detailRow > div[role="cell"]:nth-child(5) {
+    white-space: nowrap;
+    overflow-wrap: normal;
+}
+
+.moneyDetails .detailTable {
+    font-size: 10rem;
+}
+
+.detailHeader {
+    color: #c9dbe5;
+}
+
+.prevailing {
+    margin-top: 6rem;
+    color: #c9dbe5;
+    font-size: 11rem;
+}
+
+.prevailing strong {
+    margin-left: 4rem;
+    color: #f1f7fa;
+}
+
+.iconMessages {
     position: absolute;
     top: 0;
     left: 46rem;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    pointer-events: none;
+    z-index: 30;
+}
+
+.mapCompact {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    height: 36rem;
+    padding: 0 8rem;
+    background-color: #233540;
+    color: #f1f7fa;
+    white-space: nowrap;
+    pointer-events: auto;
+}
+
+.mapCompact > * {
+    margin-right: 10rem;
+}
+
+.mapButtons,
+.mapLegend {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+}
+
+.mapButtons {
+    margin-bottom: 4rem;
+}
+
+.mapButtons > * {
+    margin-right: 5rem;
+}
+
+.mapButton,
+.mapClose {
+    min-height: 23rem;
+    padding: 2rem 6rem;
+}
+
+.mapClose {
+    margin-left: auto;
+    margin-right: 0;
+}
+
+.mapLegend {
+    color: #f1f7fa;
+    font-size: 11rem;
+    white-space: nowrap;
+}
+
+.mapScale {
+    width: 170rem;
+    margin-left: 10rem;
+}
+
+.mapGradient {
+    height: 5rem;
+    border-radius: 3rem;
+    background-image: linear-gradient(to right, #1459ff 17%, #1af2bf 42%, #ffd11a 67%, #ff1a14 92%);
+}
+
+.mapShadow {
+    width: 18rem;
+    height: 8rem;
+    margin-left: 14rem;
+    margin-right: 5rem;
+    border-radius: 2rem;
+    background-color: #9938ff;
+}
+
+.mapStops {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+}
+
+.notice {
     max-width: 740rem;
     padding: 3rem 12rem;
     border-left: 4rem solid #ffce78;

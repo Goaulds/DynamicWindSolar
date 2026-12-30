@@ -149,6 +149,11 @@ namespace DynamicWindSolar.Systems
                 ComponentType.ReadOnly<Efficiency>(),
                 ComponentType.Exclude<Deleted>(),
                 ComponentType.Exclude<Temp>());
+            m_WindMapReadDependencies = GetEntityQuery(
+                ComponentType.ReadOnly<InstalledUpgrade>(), ComponentType.ReadOnly<WindPoweredData>(),
+                ComponentType.ReadOnly<ObjectGeometryData>(), ComponentType.ReadOnly<SubMesh>(),
+                ComponentType.ReadOnly<ProceduralBone>(), ComponentType.ReadOnly<MeshData>(),
+                ComponentType.ReadOnly<PrefabRef>(), ComponentType.ReadOnly<Transform>());
             m_TurbinePrefabs = GetEntityQuery(
                 ComponentType.ReadOnly<WindPoweredData>(),
                 ComponentType.ReadOnly<PrefabData>(),
@@ -194,6 +199,9 @@ namespace DynamicWindSolar.Systems
 
         protected override void OnUpdate()
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.Turbines);
+#endif
             if (SaveInProgress)
                 return;
 
@@ -460,7 +468,7 @@ namespace DynamicWindSolar.Systems
                         $"inactive={inactiveReleases}, left turbine query={leftQuery}.");
                 m_StormLimits.Clear();
                 (m_StormLimits, m_NextStormLimits) = (m_NextStormLimits, m_StormLimits);
-                ReportStormEvents(settings, frame, m_WindSites.Count, shutdowns, restarts);
+                ReportStormEvents(settings, frame, shutdowns, restarts);
             }
             catch (Exception e)
             {
@@ -741,7 +749,7 @@ namespace DynamicWindSolar.Systems
             m_OutputFactors.Remove(entity);
         }
 
-        private void ReportStormEvents(Settings settings, uint frame, int totalTurbines, StormEvents shutdowns, StormEvents restarts)
+        private void ReportStormEvents(Settings settings, uint frame, StormEvents shutdowns, StormEvents restarts)
         {
             if (shutdowns.Count > 0)
                 Mod.Log.Info($"Storm shutdown | Turbines={shutdowns.Count}, local wind={shutdowns.DescribeWind()}.");
@@ -753,9 +761,9 @@ namespace DynamicWindSolar.Systems
                 return;
 
             int stopped = 0;
-            foreach (var limit in m_StormLimits.Values)
+            foreach (var limit in m_StormLimits)
             {
-                if (limit.State.Stopped)
+                if (limit.Value.State.Stopped && ReadDisconnectionStatus(limit.Key) == null)
                     stopped++;
             }
             if (stopped == 0)
@@ -768,8 +776,12 @@ namespace DynamicWindSolar.Systems
 
             m_AnnouncedStopped = stopped;
             m_LastStormNoticeHour = hour;
+            int totalTurbines = 0;
+            foreach (var site in m_WindSites)
+                if (!site.Active || ReadDisconnectionStatus(site.Entity) == null)
+                    totalTurbines++;
             string turbines = totalTurbines == 1 ? "turbine" : "turbines";
-            Mod.Notify(NoticeKind.Storm, $"High winds have stopped the rotors on {stopped} of {totalTurbines} {turbines}.");
+            Mod.Notify(NoticeKind.Storm, $"Wind is too strong. {stopped} of {totalTurbines} {turbines} stopped.");
         }
 
         private void AddRotorSample(Entity prefab, float wind, float rated)
@@ -1167,6 +1179,9 @@ namespace DynamicWindSolar.Systems
 
         public void PreSerialize(Context context)
         {
+#if TESTCONTROL
+            using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.Turbines);
+#endif
             m_SettingsUpdatePending = Mod.Options != null;
             var cleanup = new Cleanup();
             // Report retry failures for these restorations only if the override is still present.
