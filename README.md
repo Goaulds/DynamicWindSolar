@@ -8,7 +8,7 @@ A Cities: Skylines II mod by **Goaulds**. Wind changes, turbines respond, and cl
 
 ## New in 1.4
 
-**Version 1.4.0** (30 December 2026) · Made for game version 1.7
+**Version 1.4.1** (31 December 2026) · Made for game version 1.7
 
 **See the wind before you build.** Open **Wind map** in Info Views. Moving streaks show where the wind blows. Their color and length show its speed, and purple marks show turbine shadows. Wind can bend around hills and mountains. Choose 32, 75 or 145 m. When you place a turbine, the map opens at rotor height by default.
 
@@ -28,7 +28,7 @@ Charged solar plant batteries can supply power after sunset. This is on by defau
 
 - **Solar plant details**: see status, sun height, cloud and snow losses, output, and running costs. Preview the 24-hour average and maximum output before you build.
 - **Advanced Tracking System**: shifts some output from noon to morning and late afternoon. The total stays about the same over a clear day.
-- **Solar Tracker**: a ¢3,000 upgrade for turbines with Solar Assist. It adds about 25% more solar energy over a clear day.
+- **Solar Tracker**: a ¢5,000 upgrade for turbines with Solar Assist. It adds about 25% more solar energy over a clear day.
 - **Snow on panels**: reduces output until the snow melts or slides off. Tracked panels clear about twice as fast.
 - **Time & Weather Anarchy**: solar output follows the game's daylight, clouds, temperature and snow, including changes made through Time & Weather Anarchy.
 

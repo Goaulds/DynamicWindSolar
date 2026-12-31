@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.1 (2026-12-31)
+
+### New
+
+- The forecast window has an Add-ons section. It shows Battery Pack as Installed or gives a link to get it. You can hide the section in Options.
+
+### Changed
+
+- New Solar Trackers cost ¢5,000 instead of ¢3,000 and still have no upkeep. Trackers you already own do not change.
+
+### Fixed
+
+- The Solar Tracker could be bought without Solar Assist, where it did nothing. It is now locked until the selected turbine has Solar Assist.
+
 ## 1.4.0 (2026-12-30)
 
 ### New

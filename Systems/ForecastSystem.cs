@@ -351,6 +351,7 @@ namespace DynamicWindSolar.Systems
             AddBinding(m_DetailsOpen = new ValueBinding<bool>(Group, "forecastDetailsOpen",
                 Mod.Options?.ForecastDetailsOpen ?? false));
             AddBinding(new TriggerBinding(Group, "toggleForecastDetails", ToggleDetails));
+            BindAddOns();
             BindForecastMoney();
             BindPowerForecast();
 #if TESTCONTROL
@@ -414,6 +415,7 @@ namespace DynamicWindSolar.Systems
             m_ForecastNotices.Clear();
             m_PanelOpen.Update(false);
             m_Forecast.Update(EmptyForecast);
+            ClearAddOns();
             m_ElectricityFee.Update(-1);
             m_LastPublishedChart = null;
             m_ShortageNotice = m_BatteryNotice = default;
@@ -763,6 +765,8 @@ namespace DynamicWindSolar.Systems
                     DisableForecast(e);
                 }
             }
+            if (Settings.AddOnsAvailable)
+                UpdateAddOns(settings);
             if (!FeatureFailures.NoticeUnavailable)
             {
                 try

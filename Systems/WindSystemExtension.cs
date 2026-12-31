@@ -19,7 +19,7 @@ namespace DynamicWindSolar.Systems
         internal const float FramesPerDay = 262144f;
 
         // The speed conversion uses 45 km/h at the map's common sampling height.
-        private const float ReferenceMapWind = 0.40f;
+        internal const float ReferenceMapWind = 0.40f;
         // Local wind turns at most asin(1 / weight), or 50°, away from the prevailing direction.
         internal const float PrevailingWeight = 1.305f;
         private const float SiteGainKnee = 1.11f;

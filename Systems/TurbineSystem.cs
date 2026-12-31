@@ -700,7 +700,10 @@ namespace DynamicWindSolar.Systems
 
         internal static float HubHeightMultiplier(float height, bool enabled) =>
             enabled && math.isfinite(height) && !FeatureFailures.Disabled(Feature.HubHeight)
-                ? math.clamp(math.pow(height / ReferenceHubHeight, HeightExponent), 0.7f, 1.3f) : 1f;
+                ? WindHeightMultiplier(height) : 1f;
+
+        internal static float WindHeightMultiplier(float height) =>
+            math.clamp(math.pow(height / ReferenceHubHeight, HeightExponent), 0.7f, 1.3f);
 
         internal NativeArray<Entity> ReadTurbinePrefabs()
         {

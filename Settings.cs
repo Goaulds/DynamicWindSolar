@@ -13,7 +13,7 @@ namespace DynamicWindSolar
     [SettingsUIShowGroupName(Wind, Turbines, CloudsAndSolar, Costs, Fronts, Forecast, Tips, General, Support)]
     public sealed class Settings : ModSetting
     {
-        internal const string ReleaseVersion = "1.4.0";
+        internal const string ReleaseVersion = "1.4.1";
         internal const string Main = "Main";
         internal const string Wind = "Wind";
         internal const string Turbines = "Turbines";
@@ -143,6 +143,15 @@ namespace DynamicWindSolar
         public bool ForecastDetailsOpen { get; set; }
 
         [SettingsUISection(Main, Forecast)]
+        [SettingsUIHideByCondition(typeof(Settings), nameof(AreAddOnsHidden))]
+        public bool ShowAddOns { get; set; }
+
+        [SettingsUIHidden]
+        public bool ForecastAddOnsOpen { get; set; }
+
+        internal static bool AddOnsAvailable => true;
+
+        [SettingsUISection(Main, Forecast)]
         [SettingsUISlider(min = 0, max = 100, step = 10, unit = Unit.kPercentage)]
         public int ForecastUncertainty { get; set; }
 
@@ -220,6 +229,7 @@ namespace DynamicWindSolar
         public bool IsWindShadowOff() => !WindShadow;
         public bool IsEnhancedSolarLossOff() => !EnhancedSolarLoss;
         public bool IsCustomRunningCostOff() => RunningCosts != RunningCostMode.Custom;
+        public bool AreAddOnsHidden() => !AddOnsAvailable;
 
         public override void Apply()
         {
@@ -261,6 +271,8 @@ namespace DynamicWindSolar
             ForecastNotifications = true;
             SmartWarnings = true;
             ForecastDetailsOpen = false;
+            ShowAddOns = true;
+            ForecastAddOnsOpen = false;
             ForecastUncertainty = 50;
             DetailedLogging = false;
         }

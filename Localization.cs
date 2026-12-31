@@ -140,6 +140,8 @@ namespace DynamicWindSolar
                     "On by default. Warns up to six in-game hours before stronger wind arrives or turbines may shut down in a storm."),
                 (nameof(Settings.SmartWarnings), "Smart warnings",
                     "Show power warnings in the forecast and on its toolbar button."),
+                (nameof(Settings.ShowAddOns), "Show add-ons",
+                    "Shows the Add-ons section in the forecast window."),
                 (nameof(Settings.ForecastUncertainty), "Forecast uncertainty",
                     "Applies only to predictions. Actual weather runs independently. Default is 50%."),
                 (nameof(Settings.CompareAverageTip), "Compare averages: " + CompareAverageTip, CompareAverageTip),
@@ -189,7 +191,7 @@ namespace DynamicWindSolar
             yield return new KeyValuePair<string, string>(SolarOutlookAverage, "24 h average: {OUTPUT} MW");
             yield return new KeyValuePair<string, string>(SolarOutlookMax, "24 h maximum: {OUTPUT} MW");
             yield return new KeyValuePair<string, string>(SolarTrackerOutlook, "Solar 24 h average: {BEFORE} -> {AFTER} MW");
-            yield return new KeyValuePair<string, string>(SolarTrackerNeedsAssist, "Needs Solar Assist");
+            yield return new KeyValuePair<string, string>(SolarTrackerNeedsAssist, "Buy Solar Assist first");
             yield return new KeyValuePair<string, string>(SolarProducing, "Producing");
             yield return new KeyValuePair<string, string>(SolarTurnedOff, "Turned off");
             yield return new KeyValuePair<string, string>(SolarHighVoltageDisconnected, "No high-voltage connection");

@@ -78,6 +78,20 @@ namespace DynamicWindSolar.Systems
             return upgrades;
         }
 
+        /// <summary>True for a turbine with neither Solar Assist nor a Solar Tracker.</summary>
+        internal bool CanAddOnlyAssist(Entity turbine)
+        {
+            EntityManager.CompleteDependencyBeforeRO<InstalledUpgrade>();
+            EntityManager.CompleteDependencyBeforeRO<PrefabRef>();
+            if (!EntityManager.HasBuffer<InstalledUpgrade>(turbine))
+                return true;
+            foreach (var installed in EntityManager.GetBuffer<InstalledUpgrade>(turbine, true))
+                if (EntityManager.HasComponent<PrefabRef>(installed.m_Upgrade) && !EntityManager.HasComponent<Deleted>(installed.m_Upgrade) &&
+                    ReadSolarUpgradeKind(EntityManager.GetComponentData<PrefabRef>(installed.m_Upgrade).m_Prefab) is SolarUpgradeKind.Assist or SolarUpgradeKind.Tracker)
+                    return false;
+            return true;
+        }
+
         internal SolarUpgrades ReadSolarUpgrades(Entity entity, Entity prefab, bool includeWind = false)
         {
             var upgrades = new SolarUpgrades();

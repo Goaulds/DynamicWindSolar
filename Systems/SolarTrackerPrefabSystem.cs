@@ -17,7 +17,7 @@ namespace DynamicWindSolar.Systems
         internal const string Tracker = "DynamicWindSolar Solar Tracker";
         internal const string SolarAssist = "WindTurbine01 Solar Assisted";
         internal const string PlantTracker = "SolarPowerStation01 Advanced Tracking System";
-        private const string Turbine = "WindTurbine01";
+        internal const string Turbine = "WindTurbine01";
         private const int MaxRegistrationAttempts = 4;
         private const float SaveBoundsHalfExtent = 0.0001f;
 
@@ -99,7 +99,7 @@ namespace DynamicWindSolar.Systems
                 var upgrade = tracker.AddComponent<ServiceUpgrade>();
                 upgrade.active = sourceUpgrade.active;
                 upgrade.m_Buildings = new[] { turbine };
-                upgrade.m_UpgradeCost = 3000;
+                upgrade.m_UpgradeCost = 5000;
                 upgrade.m_XPReward = sourceUpgrade.m_XPReward;
                 upgrade.m_MaxPlacementOffset = sourceUpgrade.m_MaxPlacementOffset;
                 upgrade.m_MaxPlacementDistance = sourceUpgrade.m_MaxPlacementDistance;
@@ -185,6 +185,7 @@ namespace DynamicWindSolar.Systems
 
         public void PreSerialize(Context context)
         {
+            World.GetExistingSystemManaged<SolarTrackerLockSystem>()?.Release();
 #if TESTCONTROL
             using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.TrackerPrefab);
 #endif

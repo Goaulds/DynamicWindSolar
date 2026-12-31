@@ -1,6 +1,7 @@
 using Colossal.IO.AssetDatabase;
 using DynamicWindSolar.Systems;
 using Game;
+using Game.Common;
 using Game.Modding;
 using Game.Prefabs;
 using Game.SceneFlow;
@@ -54,6 +55,7 @@ namespace DynamicWindSolar
             updateSystem.UpdateAfter<StormRotorRestoreSystem, Game.Rendering.ObjectInterpolateSystem>(SystemUpdatePhase.Rendering);
             updateSystem.UpdateBefore<HazardCloudSuspendSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<HazardCloudRestoreSystem, WeatherHazardSystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateBefore<SolarTrackerLockSystem, Game.UI.InGame.UpgradeMenuUISystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateAt<ForecastSystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateBefore<WindMapSystem, Game.Rendering.OverlayRenderSystem>(SystemUpdatePhase.Rendering);
             updateSystem.UpdateAfter<WindShadowTooltipSystem, TempRenewableElectricityProductionTooltipSystem>(SystemUpdatePhase.UITooltip);

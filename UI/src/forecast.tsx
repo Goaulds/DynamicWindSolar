@@ -1,9 +1,18 @@
 import { ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { bindTrigger, bindValue, useValue } from "cs2/api";
+import { bindTrigger, bindTriggerWithArgs, bindValue, useValue } from "cs2/api";
 import { time } from "cs2/bindings";
 import { Button, Panel, Scrollable, Tooltip } from "cs2/ui";
 import styles from "./forecast.module.css";
 import { WindMapPlacementLegend } from "./wind-map";
+
+declare const require: {
+    context(directory: string, recursive: boolean, pattern: RegExp): {
+        (path: string): string;
+        keys(): string[];
+    };
+};
+const addOnImages = require.context(".", false, /\.png$/);
+
 type Reading = number | null;
 type AlertKind = "Front" | "Storm";
 type WasteCause = "bottleneck" | "export" | "unconnected" | "unknown";
@@ -190,6 +199,13 @@ interface PowerForecast {
     batteryOutlook?: { text: string; tone: "red" | "amber" | "green" | "grey"; lowest: string | null; depletes?: boolean };
     calm?: Period;
 }
+interface AddOn {
+    id: string;
+    name: string;
+    image: string;
+    description: string;
+    installed: boolean;
+}
 const group = "dynamicWindSolar";
 const forecastBinding = bindValue<string>(group, "forecast", "{}");
 const powerForecastBinding = bindValue<string>(group, "powerForecast", "{}");
@@ -202,6 +218,10 @@ const noticeBinding = bindValue<string>(group, "notice", "");
 const dismissNotice = bindTrigger(group, "dismissNotice");
 const detailsBinding = bindValue<boolean>(group, "forecastDetailsOpen", false);
 const toggleDetails = bindTrigger(group, "toggleForecastDetails");
+const addOnsBinding = bindValue<string>(group, "addOns", "");
+const addOnsOpenBinding = bindValue<boolean>(group, "addOnsOpen", false);
+const toggleAddOns = bindTrigger(group, "toggleAddOns");
+const getAddOn = bindTriggerWithArgs<[string]>(group, "getAddOn");
 const feeBinding = bindValue<number>(group, "electricityFee", -1);
 const importPriceBinding = bindValue<number>(group, "importPricePerMegawatt", 0);
 const exportPriceBinding = bindValue<number>(group, "exportPricePerMegawatt", 0);
@@ -1305,11 +1325,41 @@ function Details({ forecast, fee, importPrice, open }: {
     );
 }
 
+function AddOns({ entries, open }: { entries: AddOn[]; open: boolean }) {
+    return (
+        <section>
+            <Button className={styles.details} variant="flat" focusKey="dynamicWindSolar.addOns" sounds={null}
+                onSelect={toggleAddOns} aria-expanded={open}>
+                <span>Add-ons</span><span className={open ? styles.expanded : undefined}><Icon name="chevron" /></span>
+            </Button>
+            {open && entries.map(entry => {
+                const image = `./${entry.image}`;
+                return (
+                    <div className={`${styles.section} ${styles.addOnRow}`} key={entry.id}>
+                        {addOnImages.keys().includes(image) && <img className={styles.addOnImage} src={addOnImages(image)} alt="" />}
+                        <div className={styles.addOnCopy}>
+                            <strong>{entry.name}</strong>
+                            <div className={styles.secondary}>{entry.description}</div>
+                        </div>
+                        {entry.installed ?
+                            <span className={styles.secondary}>Installed</span> :
+                            <Button className={styles.addOnButton} variant="flat" sounds={null}
+                                onSelect={() => getAddOn(entry.id)}>Get it</Button>}
+                    </div>
+                );
+            })}
+        </section>
+    );
+}
+
 export function ForecastControl() {
     const json = useValue(forecastBinding);
     const powerJson = useValue(powerForecastBinding);
     const open = useValue(openBinding);
     const detailsOpen = useValue(detailsBinding);
+    const addOnsJson = useValue(addOnsBinding);
+    const addOnsOpen = useValue(addOnsOpenBinding);
+    const addOns = useMemo(() => parseForecast<{ entries: AddOn[] }>(addOnsJson).entries, [addOnsJson]);
     const fee = useValue(feeBinding);
     const importPrice = useValue(importPriceBinding);
     const exportPrice = useValue(exportPriceBinding);
@@ -1415,6 +1465,7 @@ export function ForecastControl() {
                                     <Details forecast={forecast} fee={fee} importPrice={importPrice} open={detailsOpen} />}
                             </>
                         )}
+                        {Array.isArray(addOns) && addOns.length > 0 && <AddOns entries={addOns} open={addOnsOpen} />}
                     </Scrollable>
                 </Panel>
             </>}
