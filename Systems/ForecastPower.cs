@@ -18,15 +18,6 @@ namespace DynamicWindSolar.Systems
 {
     public partial class ForecastSystem
     {
-        private struct StoredPower
-        {
-            public double Charge, Capacity, ChargeLimit, DischargeLimit, StepEnergy;
-            public double DieselOutput, DieselStart, DieselStop;
-            public bool Solar, Emergency, DieselRunning;
-
-            public double AvailableDischarge(bool atNight) => Solar && atNight ? 0 : DischargeLimit;
-        }
-
         private static readonly PrefabID EmergencyStation = new PrefabID(nameof(BuildingPrefab), "EmergencyBatteryStation01");
         private static readonly double BatteryTicksPerMegawattHour =
             new BatteryData { m_Capacity = (int)UnitsPerMegawatt }.capacityTicks;
@@ -38,20 +29,20 @@ namespace DynamicWindSolar.Systems
         private EntityQuery m_Batteries, m_TradeNodes, m_PowerAssets;
         private uint m_BatteryInterval;
         private double m_BatteryTicksPerDay;
-        private double m_Demand, m_OtherPower, m_NormalWind, m_ImportPower;
+        private double m_Demand, m_OtherPower, m_NormalWind, m_ImportPower, m_AvailableDischargeNow;
         private double m_BatteryCapacity, m_BatteryCharge, m_LiveDischarge, m_LiveUsableCharge;
         private double m_ActiveBatteryCapacity, m_StoredBatteryCharge;
+        private double m_GridBatteryMaxPower;
         private int m_BatteryCount, m_SwitchedOffBatteries;
-        private double m_BatteryCharging, m_BatteryDischarging, m_BatteryUsableCharge, m_BatteryChargeRoom;
-        private double m_NormalBatteryAvailablePower;
-        private double m_BatteryMaxPower;
-        private double m_SmoothedBatteryFlow;
-        private uint? m_BatteryFlowFrame;
+        private double? m_GridBatteryCharging, m_GridBatteryDischarging;
+        private double? m_BatteryMinimumPercent;
+        private bool? m_BatteryMayDeplete;
         private double m_PowerDay, m_PowerClock, m_PowerSampleEnd;
         private double m_NextPowerAssetCheck;
         private uint? m_GridFrame, m_PowerFrame, m_GridReadySince, m_PowerAssetsChangedFrame;
         private long? m_PowerRun;
         private bool m_ReadPower, m_SampleBatterySun, m_PowerReady, m_HasDiesel;
+        private bool m_PowerGridReadable, m_PowerPaused;
         private struct PowerAssetState
         {
             public bool Inactive, ProducerConnected, BatteryConnected;
@@ -68,13 +59,17 @@ namespace DynamicWindSolar.Systems
         private readonly Queue<Entity> m_RouteQueue = new Queue<Entity>();
         private readonly HashSet<Entity> m_RouteVisited = new HashSet<Entity>();
         private readonly List<(double Day, PowerSample Sample)> m_PowerSamples = new List<(double, PowerSample)>();
+        private readonly Dictionary<Entity, float[]> m_WindBatterySamples = new Dictionary<Entity, float[]>();
+        private readonly List<float[]> m_WindBatterySampleBuffers = new List<float[]>();
         private readonly List<(double Day, double Charge)> m_BatteryCurve = new List<(double, double)>();
         private readonly List<(double Day, double Charge)> m_ActiveBatteryCurve = new List<(double, double)>();
         private double m_UnmodelledBatteryCharge;
-        private string m_BatterySummary, m_BatteryOutlookTone, m_BatteryLowest;
         private ValueBinding<string> m_PowerForecast;
         private ValueBinding<bool> m_SmartWarningsEnabled, m_SmartBadge;
         private bool m_HasWeatherPowerAssets;
+#if TESTCONTROL
+        private string m_ScreenSmartText;
+#endif
 
         private void BindPowerForecast()
         {
@@ -96,6 +91,15 @@ namespace DynamicWindSolar.Systems
             });
             m_TradeNodes = GetEntityQuery(ComponentType.ReadOnly<TradeNode>(), ComponentType.ReadOnly<ConnectedFlowEdge>(),
                 ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Temp>());
+#if TESTCONTROL
+            if (this is ForecastScreenProbe || this is ForecastTurbineScreenProbe)
+            {
+                m_PowerForecast = new ValueBinding<string>(Group, "powerForecast", "{}");
+                m_SmartWarningsEnabled = new ValueBinding<bool>(Group, "smartWarnings", false);
+                m_SmartBadge = new ValueBinding<bool>(Group, "smartBadge", false);
+                return;
+            }
+#endif
             AddBinding(m_PowerForecast = new ValueBinding<string>(Group, "powerForecast", "{}"));
             AddBinding(m_SmartWarningsEnabled = new ValueBinding<bool>(Group, "smartWarnings", Mod.Options?.SmartWarnings ?? true));
             AddBinding(m_SmartBadge = new ValueBinding<bool>(Group, "smartBadge", false));
@@ -121,21 +125,25 @@ namespace DynamicWindSolar.Systems
         {
             ResetWastedPower();
             m_GridFrame = m_PowerFrame = m_GridReadySince = null;
+            m_PowerReady = m_PowerGridReadable = false;
             m_PowerAssetsChangedFrame = null;
             m_NextPowerAssetCheck = 0;
             m_HasWeatherPowerAssets = false;
+            m_CapacityWait = default;
             m_PreviousPowerAssetStates.Clear();
             m_PowerRun = null;
             m_PowerSamples.Clear();
+            m_WindBatterySamples.Clear();
+            m_WindBatterySampleBuffers.Clear();
             m_BatteryCurve.Clear();
             m_ActiveBatteryCurve.Clear();
-            m_BatterySummary = m_BatteryOutlookTone = m_BatteryLowest = null;
-            m_BatteryDepletionForecast = false;
-            m_BatteryFlowFrame = null;
+            m_BatteryMinimumPercent = null;
+            m_BatteryMayDeplete = null;
             m_TradeScale = 10;
             m_PowerForecast.Update("{}");
             ClearSmartWarnings();
 #if TESTCONTROL
+            m_BatterySummary = null;
             m_BatteryChecks.Clear();
             m_LoggedBatteryRun = null;
             ResetDiaryPower();
@@ -181,7 +189,6 @@ namespace DynamicWindSolar.Systems
             {
                 ClearSmartWarnings();
                 m_ShortageNotice = m_BatteryNotice = default;
-                m_ForecastNotices.Clear();
                 m_Notices.RemoveAll(notice => notice.Kind != NoticeKind.Failure);
                 if (m_ActiveNotice is { Kind: not NoticeKind.Failure })
                     ClearActiveNotice();
@@ -199,7 +206,6 @@ namespace DynamicWindSolar.Systems
             if (changed)
             {
                 m_PowerAssetsChangedFrame = frame;
-                m_BatteryFlowFrame = null;
             }
             else if (settled)
                 m_PowerAssetsChangedFrame = null;
@@ -250,6 +256,7 @@ namespace DynamicWindSolar.Systems
 #endif
             m_NormalWind = 0;
             m_PowerSamples.Clear();
+            m_WindBatterySamples.Clear();
             m_OtherProducers.Clear();
             m_SampleBatterySun = m_ReadPower && !m_Batteries.IsEmptyIgnoreFilter;
             m_PowerSampleEnd = !m_ReadPower ? 0 : m_SampleBatterySun
@@ -259,9 +266,36 @@ namespace DynamicWindSolar.Systems
             EntityManager.CompleteDependencyBeforeRO<ConnectedFlowEdge>();
         }
 
+        private float[] CollectWindBatterySamples(Entity entity)
+        {
+            int index = m_WindBatterySamples.Count;
+            if (index == m_WindBatterySampleBuffers.Count)
+                m_WindBatterySampleBuffers.Add(new float[MaxScanSamples]);
+            var samples = m_WindBatterySampleBuffers[index];
+            m_WindBatterySamples.Add(entity, samples);
+            return samples;
+        }
+
+#if TESTCONTROL
         private void RefreshPowerForecast(Settings settings, bool open, uint frame, double day, double clock, bool force)
         {
-            if (!m_PowerFlow.ready)
+            foreach (int _ in RefreshPowerSteps(settings, open, frame, day, clock, force, sliced: false)) { }
+        }
+
+        private IEnumerable<int> RefreshPowerSteps(Settings settings, bool open, uint frame, double day, double clock,
+            bool force, bool sliced)
+#else
+        private void RefreshPowerForecast(Settings settings, bool open, uint frame, double day, double clock, bool force)
+#endif
+        {
+#if TESTCONTROL
+            bool gridReadable = m_ProbeHour?.GridReadable ?? m_PowerFlow.ready;
+            bool paused = m_ProbeHour?.Stamp.paused ?? (m_Simulation.selectedSpeed == 0f);
+#else
+            bool gridReadable = m_PowerFlow.ready;
+            bool paused = m_Simulation.selectedSpeed == 0f;
+#endif
+            if (!gridReadable)
             {
                 m_GridReadySince = null;
                 m_GridFrame = null;
@@ -269,52 +303,164 @@ namespace DynamicWindSolar.Systems
             else
                 m_GridReadySince ??= frame;
             if (!m_ReadPower || m_PowerSamples.Count == 0)
+#if TESTCONTROL
+                yield break;
+#else
                 return;
+#endif
 
             // The electricity panel uses wanted consumption from city consumers. Storage and trade have separate totals.
+#if TESTCONTROL
+            double demand = m_ProbeHour?.Demand ?? math.max(0, m_PowerStatistics.consumption);
+#else
             double demand = math.max(0, m_PowerStatistics.consumption);
+#endif
             bool ready = m_GridReadySince.HasValue && frame - m_GridReadySince.Value >= PowerRefreshFrames;
-            if (!force && ready == m_PowerReady && m_PowerFrame is uint previous &&
+            if (!force && gridReadable == m_PowerGridReadable && paused == m_PowerPaused &&
+                ready == m_PowerReady && m_PowerFrame is uint previous &&
                 frame - previous < PowerRefreshFrames &&
                 (frame == previous || math.abs(demand - m_Demand) <= math.max(1, m_Demand * 0.10))
 #if TESTCONTROL
                 && !m_BatteryChecks.Exists(check => day >= check.Day)
 #endif
                 )
+#if TESTCONTROL
+                yield break;
+#else
                 return;
+#endif
 
             m_PowerDay = day;
             m_PowerClock = clock;
             m_PowerFrame = frame;
             m_PowerRun = m_Run.Index;
             m_PowerReady = ready;
+            m_PowerGridReadable = gridReadable;
+            m_PowerPaused = paused;
             m_Demand = demand;
             ReadDemandTemperature();
-            ReadPowerGrid(frame, settings.SolarBatteriesAtNight);
 #if TESTCONTROL
-            ReadWastedPower(frame, open, force);
+            foreach (int step in ReadPowerGridSteps(frame, settings.SolarBatteriesAtNight, open, sliced))
+                yield return step;
+            if (sliced)
+                yield return 0;
+#else
+            ReadPowerGrid(frame, settings.SolarBatteriesAtNight, open);
+#endif
+            m_AvailableDischargeNow = DischargeLimit(
+                m_PowerSamples[0].Sample.Sun == 0f && !settings.SolarBatteriesAtNight, out _, out _, out _);
+#if TESTCONTROL
+            if (!(this is ForecastScreenProbe))
+                ReadWastedPower(frame, open, force);
 #else
             if (open)
                 ReadWastedPower(frame, open, force);
 #endif
-            SmoothBatteryFlow(frame);
+#if TESTCONTROL
+            foreach (int step in FinishPowerForecastSteps(settings, sliced))
+                yield return step;
+#else
             FinishPowerForecast(settings);
+#endif
             PublishPowerForecast(open);
         }
 
-        private void ReadPowerGrid(uint frame, bool solarBatteriesAtNight)
+#if TESTCONTROL
+        private IEnumerable<int> ReadPowerGridSteps(uint frame, bool solarBatteriesAtNight, bool open, bool sliced)
+#else
+        private void ReadPowerGrid(uint frame, bool solarBatteriesAtNight, bool open)
+#endif
         {
             m_BatteryCapacity = m_BatteryCharge = m_LiveDischarge = m_LiveUsableCharge = m_OtherPower = 0;
-            m_ActiveBatteryCapacity = m_StoredBatteryCharge = 0;
+            m_ActiveBatteryCapacity = m_StoredBatteryCharge = m_GridBatteryMaxPower = 0;
             m_BatteryCount = m_SwitchedOffBatteries = 0;
-            m_BatteryCharging = m_BatteryDischarging = m_BatteryUsableCharge = m_BatteryChargeRoom = 0;
-            m_NormalBatteryAvailablePower = 0;
-            m_BatteryMaxPower = 0;
+            // Live meters and battery flow use the latest solved grid, even while the forecast warms up.
+            bool readBatteryFlow = m_PowerGridReadable && open;
+            m_GridBatteryCharging = m_GridBatteryDischarging = readBatteryFlow ? 0 : (double?)null;
             m_HasDiesel = false;
             m_Storage.Clear();
 #if TESTCONTROL
             m_TestForecastBatteries.Clear();
+            if (sliced)
+                while (!m_ProbeHour.PlantReads.GetDependency().IsCompleted)
+                    yield return -1;
 #endif
+            PrepareGridReads();
+#if TESTCONTROL
+            int gridReadFrame = UnityEngine.Time.frameCount;
+#endif
+#if TESTCONTROL
+            if (m_ProbeHour is { } hour)
+                m_ImportPower = m_PowerReady ? hour.ImportCapacity : 0;
+            else
+#endif
+            if (!m_GridFrame.HasValue || frame - m_GridFrame.Value >= ClosedRefreshFrames)
+            {
+                m_ChargeRoutes.Clear();
+                m_DischargeRoutes.Clear();
+                m_ImportPower = m_PowerReady ? ReadImportCapacity() : 0;
+                if (m_PowerReady)
+                    m_GridFrame = frame;
+            }
+
+            foreach (Entity entity in m_OtherProducers)
+            {
+#if TESTCONTROL
+                if (sliced)
+                {
+                    yield return 0;
+                    if (UnityEngine.Time.frameCount != gridReadFrame)
+                    {
+                        while (!m_ProbeHour.PlantReads.GetDependency().IsCompleted)
+                            yield return -1;
+                        gridReadFrame = UnityEngine.Time.frameCount;
+                        PrepareGridReads();
+                    }
+                    if (!EntityManager.Exists(entity))
+                        continue;
+                }
+#endif
+                if (!PowerBuildingInactive(entity) && TryReadProducerEdge(entity, out var edge))
+                    m_OtherPower += math.max(0, edge.m_Capacity);
+            }
+            Entity emergencyPrefab = m_Prefabs.TryGetPrefab(EmergencyStation, out var station) &&
+                m_Prefabs.TryGetEntity(station, out var stationEntity) ? stationEntity : Entity.Null;
+#if TESTCONTROL
+            using var liveBatteries = sliced ? default : m_Batteries.ToEntityArray(Allocator.Temp);
+            var batteries = sliced ? m_ProbeHour.Batteries.AsArray() : liveBatteries;
+#else
+            using var batteries = m_Batteries.ToEntityArray(Allocator.Temp);
+#endif
+            var efficiencies = GetBufferLookup<Efficiency>(true);
+            for (int i = 0; i < batteries.Length; i++)
+            {
+                var entity = batteries[i];
+#if TESTCONTROL
+                if (sliced)
+                {
+                    yield return 0;
+                    if (UnityEngine.Time.frameCount != gridReadFrame)
+                    {
+                        while (!m_ProbeHour.PlantReads.GetDependency().IsCompleted)
+                            yield return -1;
+                        gridReadFrame = UnityEngine.Time.frameCount;
+                        PrepareGridReads();
+                        efficiencies = GetBufferLookup<Efficiency>(true);
+                    }
+                    if (!EntityManager.HasComponent<Battery>(entity) || !EntityManager.HasComponent<PrefabRef>(entity))
+                        continue;
+                }
+#endif
+                ReadBattery(entity, emergencyPrefab, solarBatteriesAtNight, readBatteryFlow, ref efficiencies
+#if TESTCONTROL
+                    , sliced ? m_ProbeHour.BatteryValues[i] : (Battery?)null
+#endif
+                    );
+            }
+        }
+
+        private void PrepareGridReads()
+        {
             EntityManager.CompleteDependencyBeforeRO<ElectricityBuildingConnection>();
             EntityManager.CompleteDependencyBeforeRO<ElectricityFlowEdge>();
             EntityManager.CompleteDependencyBeforeRO<ConnectedFlowEdge>();
@@ -328,46 +474,41 @@ namespace DynamicWindSolar.Systems
             EntityManager.CompleteDependencyBeforeRO<Game.Buildings.ResourceConsumer>();
             EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
             EntityManager.CompleteDependencyBeforeRO<SolarPoweredData>();
-            if (!m_GridFrame.HasValue || frame - m_GridFrame.Value >= ClosedRefreshFrames)
-            {
-                m_ChargeRoutes.Clear();
-                m_DischargeRoutes.Clear();
-                m_ImportPower = m_PowerReady ? ReadImportCapacity() : 0;
-                if (m_PowerReady)
-                    m_GridFrame = frame;
-            }
-
-            foreach (Entity entity in m_OtherProducers)
-                if (!PowerBuildingInactive(entity) && TryReadProducerEdge(entity, out var edge))
-                    m_OtherPower += math.max(0, edge.m_Capacity);
-            Entity emergencyPrefab = m_Prefabs.TryGetPrefab(EmergencyStation, out var station) &&
-                m_Prefabs.TryGetEntity(station, out var stationEntity) ? stationEntity : Entity.Null;
-            using var batteries = m_Batteries.ToEntityArray(Allocator.Temp);
-            var efficiencies = GetBufferLookup<Efficiency>(true);
-            foreach (Entity entity in batteries)
-                ReadBattery(entity, emergencyPrefab, solarBatteriesAtNight, ref efficiencies);
         }
 
-        private void ReadBattery(Entity entity, Entity emergencyPrefab, bool solarBatteriesAtNight,
-            ref BufferLookup<Efficiency> efficiencies)
+        private void ReadBattery(Entity entity, Entity emergencyPrefab, bool solarBatteriesAtNight, bool readBatteryFlow,
+            ref BufferLookup<Efficiency> efficiencies
+#if TESTCONTROL
+            , Battery? capturedBattery
+#endif
+            )
         {
-            bool known = m_PreviousPowerAssetStates.TryGetValue(entity, out var state);
-            bool inactive = known ? state.Inactive : PowerBuildingInactive(entity);
-            if (known
-                ? state.Pending || (!inactive && !state.BatteryConnected)
-                : !inactive && m_TurbineSystem.ReadDisconnectionStatus(entity, battery: true) != null)
+#if TESTCONTROL
+            var observedAssets = m_ProbeHour?.Assets ?? m_PreviousPowerAssetStates;
+            bool observed = observedAssets.TryGetValue(entity, out var state);
+#else
+            bool observed = m_PreviousPowerAssetStates.TryGetValue(entity, out var state);
+#endif
+            bool inactive = observed ? state.Inactive : PowerBuildingInactive(entity);
+            // On load an existing battery can already have a physical link on the first observation.
+            if (!inactive && (observed && !state.Pending
+                ? !state.BatteryConnected
+                : m_TurbineSystem.ReadDisconnectionStatus(entity, battery: true) != null))
                 return;
 
             Entity prefab = EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab;
             bool emergency = prefab == emergencyPrefab && emergencyPrefab != Entity.Null;
-            var battery = EntityManager.GetComponentData<Battery>(entity);
+            var battery =
+#if TESTCONTROL
+                capturedBattery ??
+#endif
+                EntityManager.GetComponentData<Battery>(entity);
             UpgradeUtils.TryGetCombinedComponent(EntityManager, entity, prefab, out BatteryData data);
             if (!emergency)
                 CountBatteries(entity, prefab, inactive);
             if (inactive || data.capacityTicks <= 0)
                 return;
 
-            double discharging = math.max(0, -(double)battery.m_LastFlow);
             var cell = new StoredPower
             {
                 Capacity = data.capacityTicks,
@@ -378,37 +519,49 @@ namespace DynamicWindSolar.Systems
             {
                 m_ActiveBatteryCapacity += cell.Capacity;
                 m_StoredBatteryCharge += cell.Charge;
-                m_BatteryCharging += math.max(0, battery.m_LastFlow);
-                m_BatteryDischarging += discharging;
-                m_BatteryMaxPower += math.max(0, data.m_PowerOutput);
+                if (readBatteryFlow)
+                {
+                    // Same reading as the game's own battery panel.
+                    m_GridBatteryCharging += math.max(0, battery.m_LastFlow);
+                    m_GridBatteryDischarging += math.max(0, -(double)battery.m_LastFlow);
+                    m_GridBatteryMaxPower += math.max(0, data.m_PowerOutput);
+                }
             }
-            if (data.m_PowerOutput <= 0 || !EntityManager.HasComponent<ElectricityBuildingConnection>(entity))
+            if (data.m_PowerOutput <= 0)
                 return;
+            if (!EntityManager.HasComponent<ElectricityBuildingConnection>(entity))
+                return;
+            var connection = EntityManager.GetComponentData<ElectricityBuildingConnection>(entity);
+            bool hasCharge = TryReadPowerEdge(connection.m_ChargeEdge, out var charge);
+            bool hasDischarge = TryReadPowerEdge(connection.m_DischargeEdge, out var discharge);
             float efficiency = ReadEfficiency(EntityManager, entity, false, m_TurbineSystem);
             if (!math.isfinite(efficiency) || efficiency <= 0)
                 return;
 
-            var connection = EntityManager.GetComponentData<ElectricityBuildingConnection>(entity);
             bool wind = UpgradeUtils.TryGetCombinedComponent(EntityManager, entity, prefab, out WindPoweredData w) && w.m_Production > 0;
             cell.Solar = !wind && UpgradeUtils.TryGetCombinedComponent(EntityManager, entity, prefab, out SolarPoweredData s) && s.m_Production > 0;
             bool weatherBlocked = (wind || cell.Solar) && efficiencies.HasBuffer(entity) &&
                 m_TurbineSystem.WeatherBlocksBattery(entity, efficiencies[entity], wind);
             bool fixedNight = cell.Solar && m_FixedDaylight && m_CurrentSun == 0f;
-            if (!fixedNight && TryReadPowerEdge(connection.m_ChargeEdge, out var charge) && HasBatteryRoute(charge.m_Start, charging: true))
+            if (!fixedNight && hasCharge && HasBatteryRoute(charge.m_Start, charging: true))
             {
                 cell.ChargeLimit = math.round(data.m_PowerOutput * (double)efficiency);
-                if (!emergency && (charge.m_Capacity > 0 || battery.m_LastFlow > 0))
-                    m_BatteryChargeRoom += cell.Capacity - cell.Charge;
+                float[] windSamples = null;
+                if (!emergency && wind)
+                    m_WindBatterySamples.TryGetValue(entity, out windSamples);
+                bool readEdgeLimit = !weatherBlocked && cell.Capacity - cell.Charge > charge.m_Capacity;
+                double liveLimit = windSamples != null || readEdgeLimit
+                    ? math.round(data.m_PowerOutput * (double)BuildingUtils.GetEfficiency(entity, ref efficiencies)) : double.NaN;
                 // A temporary weather or room limit does not cap later charging.
-                if (!weatherBlocked && cell.Capacity - cell.Charge > charge.m_Capacity)
+                if (readEdgeLimit && liveLimit > charge.m_Capacity && liveLimit > 0)
                 {
-                    double liveLimit = math.round(data.m_PowerOutput * (double)BuildingUtils.GetEfficiency(entity, ref efficiencies));
-                    if (liveLimit > charge.m_Capacity && liveLimit > 0)
-                        cell.ChargeLimit *= math.max(0, charge.m_Capacity) / liveLimit;
+                    cell.ChargeLimit *= math.max(0, charge.m_Capacity) / liveLimit;
+                    liveLimit = math.max(0, charge.m_Capacity);
                 }
+                if (windSamples != null && math.isfinite(liveLimit) && cell.ChargeLimit > 0)
+                    cell.WindCharging = new WindChargeForecast(windSamples, liveLimit, cell.ChargeLimit);
             }
-            ElectricityFlowEdge discharge = default;
-            if ((!fixedNight || solarBatteriesAtNight) && TryReadPowerEdge(connection.m_DischargeEdge, out discharge) &&
+            if ((!fixedNight || solarBatteriesAtNight) && hasDischarge &&
                 HasBatteryRoute(discharge.m_End, charging: false))
             {
                 cell.DischargeLimit = data.m_PowerOutput;
@@ -428,9 +581,6 @@ namespace DynamicWindSolar.Systems
                 m_BatteryCharge += cell.Charge;
                 if (usableNow)
                 {
-                    if (cell.Charge > EmptyCharge)
-                        m_NormalBatteryAvailablePower += math.min(cell.DischargeLimit, discharge.m_Capacity);
-                    m_BatteryUsableCharge += cell.Charge;
                     m_LiveDischarge -= battery.m_LastFlow;
                     m_LiveUsableCharge += cell.Charge;
                 }
@@ -526,6 +676,10 @@ namespace DynamicWindSolar.Systems
 
         private bool HasBatteryRoute(Entity start, bool charging)
         {
+#if TESTCONTROL
+            if (m_ProbeHour is { } hour)
+                return (charging ? hour.ChargeRoutes : hour.DischargeRoutes).TryGetValue(start, out bool observed) && observed;
+#endif
             var routes = charging ? m_ChargeRoutes : m_DischargeRoutes;
             if (routes.TryGetValue(start, out bool connected))
                 return connected;
@@ -646,110 +800,6 @@ namespace DynamicWindSolar.Systems
             return total;
         }
 
-        private double ChargeBattery(double power, float sunlight, double ticks)
-        {
-            double daily = 0;
-            while (ticks > 1e-8)
-            {
-                double available = 0, untilFull = double.PositiveInfinity;
-                for (int i = 0; i < m_Storage.Count; i++)
-                {
-                    var cell = m_Storage[i];
-                    double room = cell.Capacity - cell.Charge;
-                    double limit = cell.ChargeLimit * (cell.Solar ? sunlight : 1);
-                    cell.StepEnergy = room > EmptyCharge ? (m_HasDiesel ? math.min(limit, room) : limit) : 0;
-                    if (cell.StepEnergy > 0)
-                    {
-                        available += cell.StepEnergy;
-                        untilFull = math.min(untilFull, room / cell.StepEnergy);
-                    }
-                    m_Storage[i] = cell;
-                }
-                if (available <= 0)
-                    break;
-
-                double share = math.min(power / available, 1);
-                double span = math.min(ticks, untilFull / share);
-                for (int i = 0; i < m_Storage.Count; i++)
-                {
-                    var cell = m_Storage[i];
-                    double moved = math.min(cell.Capacity - cell.Charge, cell.StepEnergy * share * span);
-                    cell.Charge += moved;
-                    if (!cell.Emergency)
-                        daily += moved;
-                    m_Storage[i] = cell;
-                }
-                ticks -= span;
-            }
-            return daily;
-        }
-
-        private const double EmptyCharge = 0.0001;
-
-        private double UsableCharge(bool solarBlocked)
-        {
-            double charge = 0;
-            foreach (var cell in m_Storage)
-                if (!cell.Emergency && cell.AvailableDischarge(solarBlocked) > 0)
-                    charge += cell.Charge;
-            return charge;
-        }
-
-        private double DischargeLimit(bool solarBlocked, out double ticksToFirstEmpty, out double normalPower)
-        {
-            double power = normalPower = 0;
-            ticksToFirstEmpty = double.PositiveInfinity;
-            for (int i = 0; i < m_Storage.Count; i++)
-            {
-                var cell = m_Storage[i];
-                double limit = cell.AvailableDischarge(solarBlocked);
-                cell.StepEnergy = cell.Charge > EmptyCharge ? (m_HasDiesel ? math.min(limit, cell.Charge) : limit) : 0;
-                if (cell.StepEnergy > 0)
-                {
-                    power += cell.StepEnergy;
-                    if (!cell.Emergency)
-                        normalPower += cell.StepEnergy;
-                    ticksToFirstEmpty = math.min(ticksToFirstEmpty, cell.Charge / cell.StepEnergy);
-                }
-                m_Storage[i] = cell;
-            }
-            return power;
-        }
-
-        private double DischargeBattery(double ticksAtLimit, out bool normalDepleted)
-        {
-            double daily = 0;
-            normalDepleted = false;
-            for (int i = 0; i < m_Storage.Count; i++)
-            {
-                var cell = m_Storage[i];
-                double moved = math.min(cell.Charge, cell.StepEnergy * ticksAtLimit);
-                cell.Charge -= moved;
-                if (!cell.Emergency)
-                {
-                    daily += moved;
-                    normalDepleted |= moved > 0 && cell.Charge <= EmptyCharge;
-                }
-                m_Storage[i] = cell;
-            }
-            return daily;
-        }
-
-        private void RechargeFromDiesel(double ticks)
-        {
-            for (int i = 0; i < m_Storage.Count; i++)
-            {
-                var cell = m_Storage[i];
-                if (cell.DieselOutput <= 0)
-                    continue;
-                double threshold = cell.DieselRunning ? cell.DieselStop : cell.DieselStart;
-                cell.DieselRunning = cell.Charge < threshold * cell.Capacity;
-                if (cell.DieselRunning)
-                    cell.Charge = math.min(cell.Capacity, cell.Charge + cell.DieselOutput * ticks);
-                m_Storage[i] = cell;
-            }
-        }
-
 #if TESTCONTROL
         private double ChargeAt(double day)
         {
@@ -764,52 +814,9 @@ namespace DynamicWindSolar.Systems
         }
 #endif
 
-        private static double MegawattHours(double ticks) => ticks / BatteryTicksPerMegawattHour;
+        internal static double MegawattHours(double ticks) => ticks / BatteryTicksPerMegawattHour;
 
         private double BatteryHours(double energy, double flow) => 24 * energy / (flow * m_BatteryTicksPerDay);
-
-        private void SmoothBatteryFlow(uint frame)
-        {
-            double flow = m_BatteryCharging - m_BatteryDischarging;
-            if (m_BatteryFlowFrame is not uint previous || frame - previous > 3 * PowerRefreshFrames ||
-                Math.Sign(flow) != Math.Sign(m_SmoothedBatteryFlow))
-                m_SmoothedBatteryFlow = flow;
-            else if (frame != previous)
-                m_SmoothedBatteryFlow = math.lerp(m_SmoothedBatteryFlow, flow, 0.4);
-            m_BatteryFlowFrame = frame;
-        }
-
-        private double ModelledBatteryCharge()
-        {
-            double charge = 0;
-            foreach (var cell in m_Storage)
-                if (!cell.Emergency)
-                    charge += cell.Charge;
-            return charge;
-        }
-
-        private void RecordActiveBatteryCharge(double day) =>
-            m_ActiveBatteryCurve.Add((day, m_UnmodelledBatteryCharge + ModelledBatteryCharge()));
-
-        private double? ForecastChargeDay(double goal)
-        {
-            double target = math.min(goal, 0.99 * m_ActiveBatteryCapacity);
-            if (m_StoredBatteryCharge >= target)
-                return null;
-
-            for (int i = 1; i < m_ActiveBatteryCurve.Count; i++)
-            {
-                var (day, charge) = m_ActiveBatteryCurve[i];
-                if (day > m_PowerDay + 1)
-                    break;
-                if (charge < target)
-                    continue;
-
-                var previous = m_ActiveBatteryCurve[i - 1];
-                return math.lerp(previous.Day, day, (target - previous.Charge) / (charge - previous.Charge));
-            }
-            return null;
-        }
 
         private void PublishPowerForecast(bool open)
         {
@@ -820,6 +827,7 @@ namespace DynamicWindSolar.Systems
             {
                 json.WritePropertyName("sampleMinute");
                 json.WriteValue(m_PowerClock * 1440);
+                WriteCityPower(json);
                 if (m_ShowWaste && m_WastedPower is double wasted)
                 {
                     json.WritePropertyName("wasted");
@@ -836,57 +844,20 @@ namespace DynamicWindSolar.Systems
                 json.WriteValue(MegawattHours(m_StoredBatteryCharge));
                 json.WritePropertyName("capacity");
                 json.WriteValue(MegawattHours(m_ActiveBatteryCapacity));
-                WriteMegawatts(json, "charging", m_BatteryCharging);
-                WriteMegawatts(json, "discharging", m_BatteryDischarging);
-                WriteMegawatts(json, "maxPower", m_BatteryMaxPower);
-                if (m_PowerReady && m_PowerTrade.import > 0 && m_NormalBatteryAvailablePower > 0 &&
-                    m_BatteryDischarging >= m_NormalBatteryAvailablePower)
-                    WriteMegawatts(json, "importAtFullPower", m_PowerTrade.import);
-                json.WritePropertyName("count");
-                json.WriteValue(m_BatteryCount);
+                WriteMegawatts(json, "charging", m_GridBatteryCharging);
+                WriteMegawatts(json, "discharging", m_GridBatteryDischarging);
+                WriteMegawatts(json, "maxPower", m_GridBatteryMaxPower);
                 json.WritePropertyName("switchedOff");
                 json.WriteValue(m_SwitchedOffBatteries);
-                double flow = m_BatteryCharging - m_BatteryDischarging;
-                if (flow != 0)
+                json.WritePropertyName("count");
+                json.WriteValue(m_BatteryCount);
+                json.WritePropertyName("minimumPercent");
+                json.WriteValue(m_BatteryMinimumPercent);
+                if (m_BatteryMayDeplete is bool mayDeplete)
                 {
-                    double energy = flow > 0 ? m_BatteryChargeRoom : m_BatteryUsableCharge;
-                    double hours = BatteryHours(energy, math.abs(m_SmoothedBatteryFlow));
-                    json.WritePropertyName("hours");
-                    json.WriteValue(hours);
-                    if (hours <= 24)
-                    {
-                        json.WritePropertyName("endTime");
-                        json.WriteValue(PowerClock(m_PowerDay + hours / 24));
-                    }
-                    // Some batteries cannot take part now, such as a solar plant's at night.
-                    double end = m_StoredBatteryCharge + (flow > 0 ? energy : -energy);
-                    double tolerance = 0.01 * m_ActiveBatteryCapacity;
-                    bool partial = flow > 0 ? end < m_ActiveBatteryCapacity - tolerance : end > tolerance;
-                    if (partial)
-                    {
-                        json.WritePropertyName("endCharge");
-                        json.WriteValue(MegawattHours(end));
-                    }
-                    if (flow > 0 && ForecastChargeDay(partial ? end : m_ActiveBatteryCapacity) is double chargeDay)
-                    {
-                        json.WritePropertyName("forecastChargeTime");
-                        json.WriteValue(PowerClock(chargeDay));
-                    }
+                    json.WritePropertyName("mayDeplete");
+                    json.WriteValue(mayDeplete);
                 }
-                json.WriteEndObject();
-            }
-            if (open && m_BatterySummary != null)
-            {
-                json.WritePropertyName("batteryOutlook");
-                json.WriteStartObject();
-                json.WritePropertyName("text");
-                json.WriteValue(m_BatterySummary);
-                json.WritePropertyName("tone");
-                json.WriteValue(m_BatteryOutlookTone);
-                json.WritePropertyName("lowest");
-                json.WriteValue(m_BatteryLowest);
-                json.WritePropertyName("depletes");
-                json.WriteValue(m_BatteryDepletionForecast);
                 json.WriteEndObject();
             }
             if (open && m_ActiveBatteryCurve.Count != 0)
@@ -906,20 +877,19 @@ namespace DynamicWindSolar.Systems
                 }
                 json.WriteEndArray();
             }
-            if (open && m_Calm.Start is double calmStart)
-            {
-                json.WritePropertyName("calm");
-                json.WriteStartObject();
-                json.WritePropertyName("from");
-                json.WriteValue((m_PowerClock + calmStart - m_PowerDay) * 1440);
-                json.WritePropertyName("to");
-                json.WriteValue((m_PowerClock + m_Calm.End - m_PowerDay) * 1440);
-                json.WriteEndObject();
-            }
             json.WritePropertyName("smartAlerts");
             json.WriteStartArray();
+#if TESTCONTROL
+            m_ScreenSmartText = null;
+#endif
             foreach (var (priority, message, currentShortage) in m_SmartAlerts)
             {
+#if TESTCONTROL
+                string display = GameClock.UsesTwelveHours
+                    ? (priority == 0 ? m_ShortageTwelveHourText : priority == 1 ? m_BatteryTwelveHourText : null) ?? message
+                    : message;
+                m_ScreenSmartText = m_ScreenSmartText == null ? display : m_ScreenSmartText + "\n" + display;
+#endif
                 json.WriteStartObject();
                 json.WritePropertyName("priority");
                 json.WriteValue(priority == 1 && m_BatteryBeforeRestart ? -1 : priority);

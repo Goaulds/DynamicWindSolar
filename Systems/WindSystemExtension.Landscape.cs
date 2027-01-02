@@ -10,7 +10,7 @@ namespace DynamicWindSolar.Systems
     {
         private struct LandscapeCell
         {
-            public float Height, Depth, Relief, Offshore, Crest;
+            public float Height, Depth, Relief, Offshore, Crest, Hilltop;
             public float4 UpwindFirst, UpwindSecond;
 
             public float Land => 1f - math.smoothstep(0f, 0.1f, Depth);
@@ -108,8 +108,12 @@ namespace DynamicWindSolar.Systems
 
                     ranges[i] = high - low;
                     var cell = new LandscapeCell { Height = Samples[i].x, Depth = Samples[i].y };
-                    cell.Crest = cell.Land * math.smoothstep(8f, 16f, height - sum / 21f) *
-                        (1f - math.smoothstep(12f, 28f, high - height));
+                    float peak = cell.Land * math.smoothstep(8f, 16f, height - sum / 21f);
+                    float nearTop = 1f - math.smoothstep(12f, 28f, high - height);
+                    cell.Crest = peak * nearTop;
+                    // A hilltop is close to the highest point nearby, in metres on low hills or as a share on high mountains.
+                    cell.Hilltop = peak * math.max(nearTop,
+                        math.smoothstep(0.6f, 0.85f, (height - low) / math.max(high - low, 1f)));
                     for (int octant = 0; octant < 4; octant++)
                     {
                         int2 step = OctantStep(octant);
@@ -273,12 +277,15 @@ namespace DynamicWindSolar.Systems
                     float land = terrain.Land;
                     float speed = math.lerp(cell.Written.m_Wind.x, reference, 0.70f * terrain.Flat * windward);
                     speed = math.lerp(speed, math.max(speed, 0.78f * reference), (terrain.Land - terrain.Flat) * windward);
-                    speed = math.lerp(speed, math.max(speed, 1.22f * reference), terrain.Crest);
+                    // Higher mountains can shelter a hilltop, but it must still beat ordinary flat land.
+                    float crest = WindyHilltops ? terrain.Hilltop : terrain.Crest;
+                    float hilltopSpeed = WindyHilltops ? math.max(1.22f * reference, 1.15f * typical) : 1.22f * reference;
+                    speed = math.lerp(speed, math.max(speed, hilltopSpeed), crest);
                     speed = math.lerp(speed, math.max(speed, 1.10f * reference), terrain.Offshore * windward);
 
                     // Keep the land's cubic budget, mostly on flat land, with low winds and ridges protected.
                     // The stronger sea wind comes on top, so turbines on land do not pay for it.
-                    float flexible = land * (1f - 0.87f * math.max(terrain.Relief, terrain.Crest)) *
+                    float flexible = land * (1f - 0.87f * math.max(terrain.Relief, crest)) *
                         math.smoothstep(0.55f * reference, 0.95f * reference, speed);
                     float cube = Cube(speed);
                     cubeSum += land * cube;
@@ -327,6 +334,11 @@ namespace DynamicWindSolar.Systems
                 {
                     (m_WindLandscape, m_NextWindLandscape) = (m_NextWindLandscape, m_WindLandscape);
                     m_LandscapeReady = true;
+                    if (m_SiteTerrain != null && !m_SiteTerrainChanged)
+                    {
+                        for (int i = 0; i < length && !m_SiteTerrainChanged; i++)
+                            m_SiteTerrainChanged = math.abs(m_WindLandscape[i].Height - m_SiteTerrain[i].Height) >= 5f;
+                    }
                 }
             }
 

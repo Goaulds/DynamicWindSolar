@@ -28,10 +28,20 @@ namespace DynamicWindSolar.Systems
 
         private void BindAddOns()
         {
-            AddBinding(m_AddOnList = new ValueBinding<string>(Group, "addOns", string.Empty));
-            AddBinding(m_AddOnsOpen = new ValueBinding<bool>(Group, "addOnsOpen", false));
-            AddBinding(new TriggerBinding(Group, "toggleAddOns", ToggleAddOns));
-            AddBinding(new TriggerBinding<string>(Group, "getAddOn", GetAddOn));
+#if TESTCONTROL
+            if (this is ForecastScreenProbe || this is ForecastTurbineScreenProbe)
+            {
+                m_AddOnList = new ValueBinding<string>(Group, "addOns", string.Empty);
+                m_AddOnsOpen = new ValueBinding<bool>(Group, "addOnsOpen", false);
+            }
+            else
+#endif
+            {
+                AddBinding(m_AddOnList = new ValueBinding<string>(Group, "addOns", string.Empty));
+                AddBinding(m_AddOnsOpen = new ValueBinding<bool>(Group, "addOnsOpen", false));
+                AddBinding(new TriggerBinding(Group, "toggleAddOns", ToggleAddOns));
+                AddBinding(new TriggerBinding<string>(Group, "getAddOn", GetAddOn));
+            }
             if (Settings.AddOnsAvailable)
             {
                 m_AddOnBuildingPrefabs = GetEntityQuery(ComponentType.ReadOnly<PrefabData>(), ComponentType.ReadOnly<BuildingData>());

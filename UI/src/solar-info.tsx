@@ -34,17 +34,15 @@ function withPercent(value: string, percent: Reading): string {
     return percent == null ? value : `${value} (${reading(percent, 0, "%")})`;
 }
 
-export function SolarRows({ data, InfoRow, upgrade = false, outputTooltip }: {
+function SolarRows({ data, InfoRow }: {
     data: SolarData;
     InfoRow: ComponentType<InfoRowProps>;
-    upgrade?: boolean;
-    outputTooltip?: string;
 }) {
     const { translate } = useLocalization();
     const label = (name: string) => translate(`DynamicWindSolar.SOLAR[${name}]`) ?? unknown;
-    const digits = upgrade ? 2 : 1;
+    const digits = 1;
     const output = `${reading(data.output, digits)} / ${reading(data.rated, digits)} MW`;
-    const percent = !upgrade && data.output != null && data.rated != null && data.rated > 0
+    const percent = data.output != null && data.rated != null && data.rated > 0
         ? 100 * data.output / data.rated : null;
 
     return (
@@ -57,16 +55,90 @@ export function SolarRows({ data, InfoRow, upgrade = false, outputTooltip }: {
             {data.snowCover != null && <InfoRow left={label("SnowCover")} right={reading(data.snowCover, 0, "%")} />}
             {data.snowCover != null && data.snowCover > 1 && <InfoRow left={label("SnowLoss")}
                 right={withPercent(reading(data.snowLoss, digits, " MW"), data.snowLossPercent)} />}
-            {data.workerLoss != null && <InfoRow left={label("WorkerLoss")}
-                right={withPercent(reading(data.workerLoss, digits, " MW"), data.workerLossPercent)} />}
-            <InfoRow left={label("Output")} right={withPercent(output, percent)} tooltip={outputTooltip} />
-            <InfoRow left={label(upgrade ? "UpgradeAverage" : "Average")} right={reading(data.average, digits, " MW")} />
-            <InfoRow left={label(upgrade ? "UpgradeMax" : "Max")} right={reading(data.max, digits, " MW")} />
+            {data.workerLoss != null && <SolarWorkerLossRow data={data} InfoRow={InfoRow} digits={digits} />}
+            <InfoRow left={label("Output")} right={withPercent(output, percent)} />
+            <InfoRow left={label("Average")} right={reading(data.average, digits, " MW")} />
+            <InfoRow left={label("Max")} right={reading(data.max, digits, " MW")} />
         </>
     );
 }
 
-export function TrackerRow({ status, InfoRow }: { status: string; InfoRow: ComponentType<InfoRowProps> }) {
+function isNight(data: SolarData): boolean {
+    return data.status === "DynamicWindSolar.SOLAR[Night]" || (data.sunHeight != null && data.sunHeight <= 0);
+}
+
+export function TurbineSolarSummary({ data, InfoRow, title, outputLabel, efficiencyLabel, outputTooltip }: {
+    data: SolarData;
+    InfoRow: ComponentType<InfoRowProps>;
+    title: string;
+    outputLabel: string;
+    efficiencyLabel: string;
+    outputTooltip?: string;
+}) {
+    const { translate } = useLocalization();
+    const label = (name: string) => translate(`DynamicWindSolar.SOLAR[${name}]`) ?? unknown;
+    const night = isNight(data);
+    const output = `${reading(data.output, 2)} / ${reading(data.rated, 2)} MW`;
+    const efficiency = night ? 0 : data.output != null && data.rated != null && data.rated > 0
+        ? 100 * data.output / data.rated : null;
+    const snowLoss = data.snowLoss != null && data.snowLoss > 0 ? data.snowLoss.toFixed(2) : null;
+
+    return (
+        <>
+            <InfoRow uppercase left={title} right={data.status ? translate(data.status) ?? unknown : unknown} />
+            {!night && <InfoRow subRow left={outputLabel} right={output} tooltip={outputTooltip} />}
+            <InfoRow subRow left={efficiencyLabel} right={reading(efficiency, 0, "%")} />
+            {!night && <InfoRow subRow left={label("CloudCover")} right={reading(data.cloudCover, 0, "%")} />}
+            {snowLoss != null && <InfoRow subRow left={label("SnowLoss")}
+                right={withPercent(snowLoss === "0.00" ? label("SmallSnowLoss") : `${snowLoss} MW`, data.snowLossPercent)} />}
+            <InfoRow subRow left={label("Average")} right={reading(data.average, 2, " MW")} />
+        </>
+    );
+}
+
+export function TurbineSolarDetails({ data, InfoRow, trackerStatus, trackerGain }: {
+    data: SolarData;
+    InfoRow: ComponentType<InfoRowProps>;
+    trackerStatus: string;
+    trackerGain: Reading;
+}) {
+    const { translate } = useLocalization();
+    const label = (name: string) => translate(`DynamicWindSolar.SOLAR[${name}]`) ?? unknown;
+    const night = isNight(data);
+    const digits = 2;
+    const cloudLoss = data.cloudLoss?.toFixed(digits);
+    const tracking = trackerStatus || data.trackerStatus;
+    const peak = data.max == null || data.output == null ? data.max : Math.max(data.max, data.output);
+
+    return (
+        <>
+            {!night && (
+                <>
+                    {tracking && <TrackerRow status={tracking} InfoRow={InfoRow} />}
+                    {trackerGain != null && <InfoRow left={label("TrackerGain")} right={`+${reading(trackerGain, digits, " MW")}`} />}
+                    <InfoRow left={label("SunHeight")} right={reading(data.sunHeight, 1, "\u00b0")} />
+                    {cloudLoss != null && Number(cloudLoss) > 0 && <InfoRow left={label("CloudLoss")}
+                        right={withPercent(`${cloudLoss} MW`, data.cloudLossPercent)} />}
+                    {data.snowCover != null && <InfoRow left={label("SnowCover")} right={reading(data.snowCover, 0, "%")} />}
+                </>
+            )}
+            <InfoRow left={label("UpgradeMax")} right={reading(peak, digits, " MW")} />
+            {data.workerLoss != null && <SolarWorkerLossRow data={data} InfoRow={InfoRow} digits={digits} />}
+        </>
+    );
+}
+
+export function SolarWorkerLossRow({ data, InfoRow, digits }: {
+    data: SolarData;
+    InfoRow: ComponentType<InfoRowProps>;
+    digits: number;
+}) {
+    const { translate } = useLocalization();
+    return <InfoRow left={translate("DynamicWindSolar.SOLAR[WorkerLoss]") ?? unknown}
+        right={withPercent(reading(data.workerLoss, digits, " MW"), data.workerLossPercent)} />;
+}
+
+function TrackerRow({ status, InfoRow }: { status: string; InfoRow: ComponentType<InfoRowProps> }) {
     const { translate } = useLocalization();
     return <InfoRow left={translate("DynamicWindSolar.SOLAR[Tracker]") ?? "Sun tracking"}
         right={translate(status) ?? unknown} />;

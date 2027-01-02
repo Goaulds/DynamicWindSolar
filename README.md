@@ -2,29 +2,33 @@
 
 A Cities: Skylines II mod by **Goaulds**. Wind changes, turbines respond, and clouds matter. Weather decides how much power your wind and solar plants make.
 
-![Dynamic Wind & Solar](Properties/Screenshots/06-cover.jpg)
+![Dynamic Wind & Solar](Properties/Screenshots/01-forecast.jpg)
 
-**Found a bug?** Use the [GitHub form](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml).
+**Found a bug?** Email **Goaulds.Mod@gmail.com**.
 
-## New in 1.4
+## New in 1.5.0
 
-**Version 1.4.1** (31 December 2026) · Made for game version 1.7
+Made for game version 1.7.
 
-**See the wind before you build.** Open **Wind map** in Info Views. Moving streaks show where the wind blows. Their color and length show its speed, and purple marks show turbine shadows. Wind can bend around hills and mountains. Choose 32, 75 or 145 m. When you place a turbine, the map opens at rotor height by default.
+**Play with Balanced wind.** The new default generally gives less wind power than 1.4.1, with shorter calm spells. Go to **Options > Dynamic Wind & Solar > Gameplay > Wind** and use **Wind balance** to choose **Gentle** for less wind, **Strong** for more, or **Classic** for the 1.4.1 wind model.
 
-**Know how much power you have.** **Electricity availability** shows how much power your city makes and uses. **Electricity trade** shows actual imports and exports. The 24-hour chart shows coming weather, wind and solar output, and how long batteries may cover demand.
+**Build toward windy hills.** Open **Wind map** in Info Views and switch to **Average** to see expected yearly output. Look for orange areas on hills and other exposed land, then plan where to expand and build your wind farm. Switch to **Now** for live wind speed and direction. Moving streaks show the wind, and purple marks show turbine shadows. Choose 32, 75 or 145 m. When you place a turbine, the map opens at rotor height by default.
 
-**See where power and money go.** Check how much power goes to waste when a line or an export link hits its limit. **Result now** shows what your wind and solar power earns after upkeep.
+**Know how much power you have.** The forecast window shows current production and demand under **Electricity availability** and actual imports and exports under **Electricity trade**. The 24-hour chart shows wind and solar output, battery charge and **City use**. The demand line follows expected changes with temperature and uses current demand where an estimate is unavailable.
+
+**See where power and money go.** Check how much power goes to waste when a line or an export link hits its limit. **Wind & solar result** estimates what your wind and solar power earns after running costs. Open **Details** for **Price now** and the separate **City imports** line.
 
 **Get a heads-up.** Smart warnings can flag long calm periods, cloudy days that may leave batteries partly charged, heavy battery use, low charge or a likely shortage. Use the bell to turn them on or off.
 
-Click the wind icon in the top-left corner to open the forecast. Use **Show wind map while placing turbines** in Options to control when the map opens automatically.
+Click the wind icon in the top-left corner to open the forecast. Use **Show wind map while placing turbines** in Options to control when the map opens automatically. In the mod's Options, use **Help > News > Show what's new** to reopen the release card.
+
+The **Wind power** and **Solar power** bars end at the capacity your switched-on, grid-connected plants have after budget and staffing effects. Weather changes the current output against that limit. The wind bar's **Usual** marker applies each eligible turbine's yearly output share to its available capacity. The yearly estimate accounts for storm shutdowns and uses the installed farm layout for wind shadows, so switching only changes which turbine outputs count. **Details** still shows rated power.
 
 ## Solar upgrades from 1.3
 
 Charged solar plant batteries can supply power after sunset. This is on by default and has its own switch.
 
-![Solar batteries at night: base game and with the mod](Properties/Screenshots/01-night-battery.jpg)
+![Forecast of when the battery runs out](Properties/Screenshots/03-battery.jpg)
 
 - **Solar plant details**: see status, sun height, cloud and snow losses, output, and running costs. Preview the 24-hour average and maximum output before you build.
 - **Advanced Tracking System**: shifts some output from noon to morning and late afternoon. The total stays about the same over a clear day.
@@ -34,8 +38,9 @@ Charged solar plant batteries can supply power after sunset. This is on by defau
 
 ## IMPORTANT for existing cities
 
+- **Updating to 1.5.0**: check wind output and the forecast after loading. Choose **Classic** under **Wind balance** to use the 1.4.1 wind model.
 - **Updating to 1.4**: terrain and softer wind shadows can make a turbine produce more or less power. Check Wind map at rotor height and select the turbine to see its local wind.
-- **Updating from before 1.3**: snow and sun tracking change solar output. You can turn off "Snow on solar panels" and "Sun tracking" in Options > Clouds and solar.
+- **Updating from before 1.3**: snow and sun tracking change solar output. You can turn off **Snow on solar panels** and **Sun tracking** in the mod's Options under **Gameplay > Solar**.
 - **Coming from a version before 1.2**: turbines standing behind each other now get less wind. Existing cities with multiple turbines can show a one-time notice. You can turn off Wind shadow.
 - **If you remove the mod**: your turbines stay, but purchased Solar Trackers disappear. Wind, power output and upkeep return to the base game, so upkeep can go up.
 
@@ -45,16 +50,16 @@ Charged solar plant batteries can supply power after sunset. This is on by defau
 - **Manual: [download the ZIP](https://github.com/Goaulds/DynamicWindSolar/releases/latest)**, close the game, and extract the `DynamicWindSolar` folder into
   `%USERPROFILE%\AppData\LocalLow\Colossal Order\Cities Skylines II\Mods`
 
-Use only one of the two. A manual install does not update by itself. Support is for the current official version of the game.
+Use only one of the two. A manual install does not update by itself.
 
 ## What it does
 
 - **Dynamic and seasonal wind** based on the map's prevailing wind and monthly climate averages
 - **Wind shadow**: turbines take wind from those behind them, by wind direction and real rotor height
-- **Placement help**: wind shadow and expected output for the next 24 hours while you place a turbine
+- **Placement help**: see the site rating, expected yearly output, current and usual wind shadow losses, and expected output for the next 24 hours
 - **Local gusts, small differences and noise** that follow the wind
 - **Turbine height**: taller models reach full power at lower map wind speeds
-- **Storm protection**: each turbine throttles, stops and restarts by its own local wind
+- **Storm protection**: each turbine throttles, stops and restarts by its own local wind. Blades turn visibly in light winds, spin faster before a shutdown and restart gradually.
 - **Clouds, daylight and snow** change solar output
 - **Batteries work without sun or wind**, as an option that is on by default
 - **Forecast uncertainty**: the weather forecast updates every three game hours. Set **Forecast uncertainty** to 0% to remove the extra uncertainty added by the mod. Output can still change with clouds and city conditions.
@@ -63,12 +68,12 @@ Use only one of the two. A manual install does not update by itself. Support is 
 
 Natural disasters stay as in the base game. Turbines do not react to tornadoes.
 
-![Forecast of calm wind and battery charge](Properties/Screenshots/14-forecast-calm.jpg)
+![Forecast of strong wind and battery charge](Properties/Screenshots/04-strong-wind.jpg)
 
-![Wind shadow: the same turbines without and with the mod](Properties/Screenshots/07-wind-shadow.jpg)
+![Live wind map with the purple wind shadow](Properties/Screenshots/05-wind-map.jpg)
 
 ## Tips for placing turbines
-- **Compare the 24 h average**, not only the maximum. A spot without wind shadow is not always the best one.
+- **Compare the 24 h average and yearly output** when choosing between sites.
 - **Place rows across the usual wind** and leave space. Use the purple shadows on the map to check which turbines sit behind others.
 - **Do not put everything on the hilltop.** Turbines on slopes and in valleys can keep running after hilltop turbines stop.
 - **Bigger is not always better.** In very strong wind a small turbine can make more power than a big one, because it stands lower.
@@ -76,23 +81,40 @@ Natural disasters stay as in the base game. Turbines do not react to tornadoes.
 - **Strong wind hides wind shadow.** It matters most in light and medium wind.
 - **Add solar panels to turbines.** They keep working in calm weather and in storms.
 
-![The same turbine on a hilltop, on a slope and on flat land](Properties/Screenshots/08-places.jpg)
+![Site rating and yearly output before you build](Properties/Screenshots/07-placement.jpg)
+
+## Wind or sun? Know your map
+
+These are simulated averages as a share of rated power. Wind uses **Balanced** and the 145 m Wind Turbine. **Flat land** and **Windy spot** are yearly wind averages, and the four wind seasons are for the windy spot. Solar averages count daylight hours only and leave out snow. Output varies by site.
+
+| Map | Wind: flat land | Wind: windy spot | Wind: winter | Wind: spring | Wind: summer | Wind: autumn | Sun by day: year | Sun by day: winter | Sun by day: spring | Sun by day: summer | Sun by day: autumn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mountain Village | 34% | 58% | 74% | 58% | 45% | 55% | 34% | 18% | 38% | 44% | 28% |
+| Waterway Pass | 44% | 55% | 49% | 68% | 52% | 53% | 41% | 25% | 44% | 51% | 38% |
+| Archipelago Haven | 43% | 55% | 64% | 48% | 55% | 51% | 40% | 21% | 41% | 56% | 35% |
+| Sweeping Plains | 38% | 54% | 52% | 57% | 55% | 52% | 38% | 25% | 42% | 46% | 33% |
+| Great Highlands | 44% | 52% | 68% | 49% | 34% | 58% | 29% | 10% | 35% | 38% | 21% |
+| Twin Mountain | 32% | 49% | 71% | 51% | 22% | 54% | 24% | 4% | 28% | 33% | 14% |
+| Corral Riches | 47% | 49% | 51% | 57% | 40% | 47% | 46% | 31% | 50% | 55% | 43% |
+| Sunshine Peninsula | 40% | 47% | 57% | 47% | 36% | 47% | 57% | 56% | 58% | 56% | 58% |
+| River Delta | 24% | 46% | 46% | 49% | 43% | 44% | 42% | 33% | 46% | 47% | 40% |
+| Barrier Island | 26% | 43% | 42% | 44% | 45% | 41% | 46% | 39% | 52% | 49% | 42% |
+| Windy Fjords | 30% | 42% | 32% | 45% | 52% | 37% | 33% | 17% | 38% | 42% | 26% |
+| Lakeland | 22% | 31% | 37% | 33% | 24% | 30% | 26% | 5% | 30% | 35% | 15% |
 
 ## Running costs
 
-In the default **Balanced** mode, wind and solar upkeep follows output, from 30% at zero output to 100% at full power. Fixed upgrade costs can keep the total above 30% when a turbine stands still. Choose **Base game** or **Custom** under Options > Dynamic Wind & Solar > Costs.
+With **Running costs** set to **Balanced** by default, wind and solar upkeep follows output, from 30% at zero output to 100% at full power. Fixed upgrade costs can keep the total above 30% when a turbine stands still. Choose **Base game** or **Custom** under **Options > Dynamic Wind & Solar > Gameplay > Costs**.
 
-**Result now** estimates the value of power sold in the city and exported, minus upkeep. Open **Details** for **Money by model**, the turbine list and wind readings by height. The money estimate includes upkeep for switched-off plants and uses the service budget to estimate wages. District cost changes are left out.
+**Wind & solar result** estimates the value of billable wind and solar power sold in the city plus wind and solar export revenue, minus upkeep and wages. Open **Details** for **Money by model**, **City imports**, the **Turbine list** and wind readings by height. The turbine list has **Now / max (MW)**, **24 h range (MW)** and **Status** columns. The money estimate includes upkeep for switched-off plants and uses the service budget to estimate wages. District cost changes are left out.
+
+**Price now**, at the top of **Details**, shows the current sell price, buy price and city service fee in ¢ per MWh. The forecast reads them when you open it and on each refresh. Valid prices are shown at zero flow, even in an empty city. A dash means the price is unknown. The price rows show whole numbers, while the monthly money estimates use the same readings at full precision.
 
 ## Click a turbine to see its data
 
-Select any wind turbine to see its status, the wind at its height, its output, its storm limits and its full power curve.
+Select a wind turbine to see its **Wind** readings, yearly average and site rating. Turbines with panels show separate **Wind** and **Solar** efficiency. At night, the solar summary shows the status, 0% efficiency and the 24 h average. **Electricity production** shows the combined output.
 
-![Turbine panels: running on the left, stopped by storm protection on the right](docs/img/turbine-panels.png)
-
-*Left: running at full power. Right: stopped by a storm, waiting for the wind to ease. Cut-out was set to 150% here; the default is 200%.*
-
-A full illustrated guide is in [`docs/index.html`](docs/index.html). Download the repository to open it in a browser.
+Open **Details** at the bottom for storm limits, turbine height, noise, running cost, extra solar readings and the power curve with its live **Now** row. Details starts closed for each selection.
 
 ## Saves, removal and performance
 
@@ -102,23 +124,15 @@ Placement help can affect frame rate while you hold a turbine.
 
 ## Found a bug? Send it here
 
-- 💬 **[Goaulds Mods on Discord](https://discord.gg/vzjnrNJtKc)** for questions, bugs and ideas
-- 🐙 **[Bug report form on GitHub](https://github.com/Goaulds/DynamicWindSolar/issues/new?template=bug_report.yml)** (free account required, reports are public)
-
-How to make a report:
-
-1. In the game, open **Options > Dynamic Wind & Solar > Support** and click **Create bug report**. The folder with the report file opens.
+1. In the game, open **Options > Dynamic Wind & Solar > Help > Bug reports** and click **Create bug report**. The folder with the report file opens.
 2. Read the file. It can contain names of custom assets and mods.
-3. Click **Report on GitHub**.
-4. Describe what happened and attach the report file.
+3. Describe what happened and email the report file to **Goaulds.Mod@gmail.com**.
 
 The mod uploads nothing by itself.
 
 ## Source code
 
-The source is public so that you can read how the mod works. It is **not open source**: copying, changing or reusing it needs written permission from Goaulds. See [LICENSE](LICENSE).
-
-`UI/types` is not included, because those files come from the game's official UI mod template.
+The source is available to read. Copying, changing or reusing it needs written permission from Goaulds. See [LICENSE](LICENSE).
 
 Seasonal wind data: NASA POWER. The mod icon and the illustrations in the guide were made with AI. Screenshots are from the game.
 
@@ -126,7 +140,7 @@ Seasonal wind data: NASA POWER. The mod icon and the illustrations in the guide 
 
 If you like the mod, a like helps other players find it.
 
-The mod is free and will stay free. You can support my work on [Ko-fi](https://ko-fi.com/goaulds).
+The mod is free. You can support it on [Ko-fi](https://ko-fi.com/goaulds).
 
 ## Feedback and suggestions
 

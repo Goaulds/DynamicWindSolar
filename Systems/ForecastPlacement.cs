@@ -16,9 +16,11 @@ namespace DynamicWindSolar.Systems
             internal readonly long WindFrame;
             internal readonly long ReadFrame;
             internal readonly bool FutureRead;
+            internal readonly bool Boost;
+            private readonly bool m_G45;
 
             internal WindForecastStep(float strength, float stormStrength, float angle, long windFrame, long readFrame,
-                bool futureRead)
+                bool futureRead, bool boost, bool g45)
             {
                 Strength = strength;
                 StormStrength = stormStrength;
@@ -26,10 +28,12 @@ namespace DynamicWindSolar.Systems
                 WindFrame = windFrame;
                 ReadFrame = readFrame;
                 FutureRead = futureRead;
+                Boost = boost;
+                m_G45 = g45;
             }
 
-            internal TurbineWind Wind(Turbine turbine, float deficit) =>
-                new TurbineWind(turbine.BaseWind * Strength, deficit, 0f, turbine.Difference);
+            internal TurbineWind Wind(Turbine turbine, float deficit, float gust = 0f) =>
+                new TurbineWind(turbine.BaseWind * Strength, deficit, gust, turbine.Difference, Boost, m_G45);
         }
 
         private struct PlacementStep
@@ -53,21 +57,13 @@ namespace DynamicWindSolar.Systems
         private readonly List<int> m_PlacementNeighbours = new List<int>();
         private int m_PlacementSampleCount;
         private bool m_PlacementReady;
-        private bool m_PlacementRequested;
-        private uint m_PlacementFarm;
+        private bool m_TurbineOutlookRequested;
         private uint m_PlacementVersion;
         internal uint PlacementSettingsVersion { get; private set; }
 
-        internal uint? RequestPlacementOutlook(uint farmRevision)
+        internal uint? RequestTurbineOutlook()
         {
-            if (!m_Loaded || FeatureFailures.Disabled(Feature.Forecast))
-                return null;
-            if (m_PlacementFarm != farmRevision)
-            {
-                m_PlacementFarm = farmRevision;
-                m_PlacementReady = false;
-            }
-            m_PlacementRequested = true;
+            m_TurbineOutlookRequested = true;
             return m_PlacementReady ? m_PlacementVersion : null;
         }
 
@@ -85,7 +81,8 @@ namespace DynamicWindSolar.Systems
         }
 
         internal PlacementOutlook? GetPlacementOutlook(Settings settings, WindFarm.Site site, float baseWind,
-            WindPoweredData rated, float heightMultiplier, float cutOut, Entity original, HashSet<Entity> deleting)
+            WindPoweredData rated, float heightMultiplier, float cutOut, Entity original, HashSet<Entity> deleting,
+            float efficiency = 1f)
         {
             if (!m_Loaded || FeatureFailures.Disabled(Feature.Forecast) || !m_PlacementReady || !math.isfinite(baseWind))
                 return null;
@@ -97,7 +94,7 @@ namespace DynamicWindSolar.Systems
                 RatedPower = rated.m_Production,
                 Difference = m_TurbineSystem.LocalWindEnabled(settings) && settings.SmallTurbineDifferences
                     ? TurbineWind.SmallDifference(site.Position) : 1f,
-                Efficiency = 1f,
+                Efficiency = efficiency,
                 CutOut = cutOut,
                 RestartWind = TurbineSystem.RestartWind(cutOut),
                 Storm = original == Entity.Null ? TurbineSystem.StormState.Running : m_TurbineSystem.GetStormState(original)
@@ -110,7 +107,7 @@ namespace DynamicWindSolar.Systems
                 foreach (int i in m_PredictedFarm.Nearby(site))
                 {
                     Entity entity = m_PredictedFarm[i].Entity;
-                    if (entity != original && !deleting.Contains(entity))
+                    if (entity != original && deleting?.Contains(entity) != true)
                         m_PlacementNeighbours.Add(i);
                 }
             }
@@ -119,7 +116,7 @@ namespace DynamicWindSolar.Systems
             double unshadedEnergy = 0;
             float shadowStrength = WindFarm.Strength(settings);
             var previous = m_PlacementSteps[0].Weather;
-            int hours = 0;
+            var average = new WindOutputAverage();
             for (int i = 0; i < m_PlacementSampleCount; i++)
             {
                 var sample = m_PlacementSteps[i];
@@ -131,7 +128,7 @@ namespace DynamicWindSolar.Systems
                     float activity = sample.Activity[source];
                     if (activity <= 0f)
                         continue;
-                    float wake = WindFarm.PairDeficit(m_PredictedFarm[source], site, direction) * activity;
+                    float wake = m_PredictedFarm.PairDeficit(m_PredictedFarm[source], site, direction) * activity;
                     squared += wake * wake;
                 }
                 float deficit = WindFarm.CombineDeficits(squared, shadowStrength);
@@ -156,33 +153,27 @@ namespace DynamicWindSolar.Systems
                 if (!math.isfinite(output) || !math.isfinite(unshaded) || !math.isfinite(speed))
                     return null;
 
-                hours++;
-                outlook.AverageOutput += output;
+                average.Add(output, speed);
                 outlook.MaxOutput = math.max(outlook.MaxOutput, output);
-                outlook.AverageWind += speed;
                 outlook.MaxWind = math.max(outlook.MaxWind, speed);
                 unshadedEnergy += unshaded;
             }
-            if (hours != ChartSteps - 1)
+            if (average.Count != ChartSteps - 1)
                 return null;
-            outlook.AverageShadow = TurbineWind.ShadowImpact(unshadedEnergy, outlook.AverageOutput);
-            outlook.AverageOutput /= hours * UnitsPerMegawatt;
+            outlook.AverageShadow = TurbineWind.ShadowImpact(unshadedEnergy, average.Energy);
+            outlook.AverageOutput = average.Output / UnitsPerMegawatt;
             outlook.MaxOutput /= UnitsPerMegawatt;
-            outlook.AverageWind /= hours;
+            outlook.AverageWind = average.Wind;
             return outlook;
         }
 
         private static long FindPlacementRestartFrame(Turbine turbine, long previousFrame, WindForecastStep step,
             float deficit, float previousStrength)
         {
-            // Locate the crossing between cached samples and align it to the forecast wind reads.
             float before = turbine.BaseWind * previousStrength * (1f - turbine.Deficit);
             float after = turbine.BaseWind * step.StormStrength * (1f - deficit);
-            if (!math.isfinite(before) || before <= turbine.RestartWind || step.WindFrame <= previousFrame)
-                return step.ReadFrame;
-            const int interval = WindSystemExtension.UpdateInterval;
-            double framesBefore = (step.WindFrame - previousFrame) * (turbine.RestartWind - after) / (before - after);
-            return step.ReadFrame - (long)Math.Floor(framesBefore / interval) * interval;
+            return TurbineSystem.SampledRestartFrame(before, after, turbine.RestartWind, step.WindFrame - previousFrame,
+                step.ReadFrame, WindSystemExtension.UpdateInterval);
         }
     }
 }

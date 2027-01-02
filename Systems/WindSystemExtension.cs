@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using Colossal.Serialization.Entities;
 using Game;
+using Game.Common;
 using Game.Prefabs;
 using Game.Serialization;
 using Game.Simulation;
@@ -15,8 +16,8 @@ namespace DynamicWindSolar.Systems
 {
     public partial class WindSystemExtension : GameSystemBase, IPreSerialize
     {
-        internal const int UpdateInterval = 512;
-        internal const float FramesPerDay = 262144f;
+        internal const int UpdateInterval = WeatherModel.WindReadInterval;
+        internal const float FramesPerDay = WeatherModel.FramesPerDay;
 
         // The speed conversion uses 45 km/h at the map's common sampling height.
         internal const float ReferenceMapWind = 0.40f;
@@ -54,6 +55,8 @@ namespace DynamicWindSolar.Systems
             [ReadOnly] public NativeArray<LandscapeCell> Landscape;
             public int LandscapeWidth;
             public bool UseLandscape;
+            // Off in Classic and in the survey of the map, which keep the 1.4.1 hills.
+            public bool WindyHilltops;
             public bool HasPrevious;
             public bool Compress;
             public float2 ConstantWind;
@@ -228,7 +231,8 @@ namespace DynamicWindSolar.Systems
         private (uint Frame, float Previous, float Natural, bool TemporaryWrite)? m_HazardCloudValue;
         private (float Natural, float Effective)? m_LastSolarClouds;
         private (uint Frame, float Date, float Clouds, WeatherModel.Sample Sample)? m_LastWeather;
-        private (bool Dynamic, int Strength, int Variation, int Direction, int Offset, bool Seasonal, bool Fronts) m_WindSettings;
+        private (bool Dynamic, int Strength, int Variation, int Direction, int Offset, bool Seasonal, bool Fronts,
+            WindBalanceMode Balance) m_WindSettings;
         private uint? m_LoggedFrontSlot;
         private bool m_Loaded;
         private uint? m_LastFrame;
@@ -248,6 +252,11 @@ namespace DynamicWindSolar.Systems
         internal bool FrontActive { get; private set; }
         internal uint FrontSeed { get; private set; }
         internal float ClimateDate => SeasonalClimate.WrapDate((float)m_Climate.currentDate);
+        internal Entity ClimateEntity => m_Climate.currentClimate;
+
+        internal ForecastSystem.ForecastWeather FutureWeather(Settings settings, float? cloudOverride) =>
+            new ForecastSystem.ForecastWeather(m_Climate, World.GetExistingSystemManaged<PrefabSystem>(), this,
+                m_Time.daysPerYear, settings, cloudOverride);
 
         internal (float Natural, float Effective) SolarClouds
         {
@@ -323,6 +332,9 @@ namespace DynamicWindSolar.Systems
             m_WindSimulation = World.GetOrCreateSystemManaged<WindSimulationSystem>();
             m_WindTerrain = World.GetOrCreateSystemManaged<TerrainSystem>();
             m_WindWater = World.GetOrCreateSystemManaged<WaterSystem>();
+            m_MapWaterSources = GetEntityQuery(ComponentType.ReadOnly<Game.Simulation.WaterSourceData>(),
+                ComponentType.ReadOnly<Game.Objects.Transform>(), ComponentType.Exclude<Owner>(),
+                ComponentType.Exclude<Deleted>(), ComponentType.Exclude<Game.Tools.Temp>());
             m_SaveGame = World.GetOrCreateSystemManaged<SaveGameSystem>();
             m_Climate = World.GetOrCreateSystemManaged<ClimateSystem>();
             m_Planet = World.GetOrCreateSystemManaged<PlanetarySystem>();
@@ -341,6 +353,11 @@ namespace DynamicWindSolar.Systems
             FrontSeed = 0;
             LastWindFrame = 0;
             Strength = float.NaN;
+            TypicalWindKmH = float.NaN;
+            m_WindBaselinePath = null;
+            m_NextWindSurvey = 0;
+            ResetSiteWind();
+            m_MeasureWindPending = false;
             DirectionChange = 0f;
             m_LastWeather = null;
             m_SeasonalClimate.Reset();
@@ -356,10 +373,15 @@ namespace DynamicWindSolar.Systems
         {
             base.OnGameLoadingComplete(purpose, mode);
             m_Loaded = mode.IsGame();
+            m_MeasureWindPending = mode.IsGameOrEditor();
+            if (m_Loaded)
+                LoadWindBaseline();
+            TryMeasureTypicalWind(retryAfterLoad: true);
         }
 
         protected override void OnDestroy()
         {
+            ResetSiteWind();
             ApplySettings(null);
             base.OnDestroy();
         }
@@ -391,7 +413,15 @@ namespace DynamicWindSolar.Systems
 
         internal bool SaveInProgress => m_SaveGame.Enabled;
 
+        internal bool WindMapNeedsResume => m_WindMapNeedsResume;
+
         internal bool WindReady => m_LastWeather.HasValue && !m_WindMapNeedsResume && math.isfinite(Strength);
+
+        internal bool HasRegionalWind(Settings settings, uint frame) =>
+            WindReady && LastWindFrame <= frame && frame - LastWindFrame <= 2u * UpdateInterval &&
+            m_WindSettings == WindSettings(settings);
+
+        internal uint? RegionalFrontSlot => m_LastWeather?.Sample.ActiveFront?.Slot;
 
         internal void RefreshSolarPenalty(Settings settings)
         {
@@ -456,13 +486,31 @@ namespace DynamicWindSolar.Systems
 
         internal SeasonalClimate ReadSeasonalClimate()
         {
-            m_SeasonalClimate.UpdateLocation(m_Planet.latitude, m_Planet.longitude);
+            var (latitude, longitude) = MapLocation();
+            m_SeasonalClimate.UpdateLocation(latitude, longitude);
             return m_SeasonalClimate;
         }
 
-        private static (bool Dynamic, int Strength, int Variation, int Direction, int Offset, bool Seasonal, bool Fronts)
+        // Other mods can move the sun by overwriting the planet's coordinates, so the seasons follow the map's own climate.
+        internal (float Latitude, float Longitude) MapLocation()
+        {
+            if (Mod.Options?.WindBalance == WindBalanceMode.Classic)
+                return (m_Planet.latitude, m_Planet.longitude);
+
+            Unity.Entities.Entity climate = m_Climate.currentClimate;
+            if (climate != Unity.Entities.Entity.Null &&
+                World.GetExistingSystemManaged<Game.Prefabs.PrefabSystem>() is { } prefabs &&
+                prefabs.TryGetPrefab(climate, out Game.Prefabs.PrefabBase prefab) &&
+                prefab is Game.Prefabs.Climate.ClimatePrefab source)
+                return (source.m_Latitude, source.m_Longitude);
+            return (m_Planet.latitude, m_Planet.longitude);
+        }
+
+        private static (bool Dynamic, int Strength, int Variation, int Direction, int Offset, bool Seasonal, bool Fronts,
+            WindBalanceMode Balance)
             WindSettings(Settings settings) => (settings.DynamicWind, settings.WindStrength, settings.WindVariation,
-                settings.WindDirectionRange, settings.PrevailingDirectionOffset, settings.SeasonalWind, settings.WeatherFronts);
+                settings.WindDirectionRange, settings.PrevailingDirectionOffset, settings.SeasonalWind, settings.WeatherFronts,
+                settings.WindBalance);
 
         private bool TryUpdateWind(Settings settings, uint frame)
         {
@@ -470,10 +518,11 @@ namespace DynamicWindSolar.Systems
             if (!map.IsCreated || map.Length == 0)
                 return false;
 
+            TryMeasureTypicalWind();
             double day = frame / (double)FramesPerDay;
             float date = ClimateDate;
             float natural = ReadNaturalCloudValue();
-            var weather = WeatherModel.Evaluate(day, date, settings, natural, ReadSeasonalClimate(), FrontSeed);
+            var weather = WeatherModel.Evaluate(day, date, settings, natural, ReadSeasonalClimate(), Balance(settings), FrontSeed);
             WindChangingQuickly = weather.ActiveFront.HasValue;
             if (m_LastWeather is { } previous)
             {
@@ -505,16 +554,16 @@ namespace DynamicWindSolar.Systems
             }
             Strength = weather.Strength;
             DirectionChange = math.degrees(weather.Angle);
-            ApplyWindMap(weather.Angle, settings.DynamicWind);
+            ApplyWindMap(weather.Angle, settings.DynamicWind, settings.WindBalance != WindBalanceMode.Classic);
             LastWindFrame = frame;
             WindVersion++;
 
-            if (!wasFrontActive && settings.ShowNotifications && weather.ActiveFront is WeatherModel.Front arriving)
-                World.GetExistingSystemManaged<ForecastSystem>()?.ShowFrontArrival(settings, arriving, day);
+            if (!wasFrontActive && settings.ShowNotifications && weather.ActiveFront.HasValue)
+                World.GetExistingSystemManaged<ForecastSystem>()?.RefreshForecastOnWeatherChange();
             return true;
         }
 
-        private void ApplyWindMap(float angle, bool compress)
+        private void ApplyWindMap(float angle, bool compress, bool windyHilltops)
         {
             var map = m_Wind.GetMap(readOnly: false, out var accesses);
             if (!map.IsCreated || map.Length == 0)
@@ -534,7 +583,7 @@ namespace DynamicWindSolar.Systems
                 Map = map, Cells = m_WindMapCells, Field = m_WindField, HasPrevious = map.Equals(m_WrittenWindMap),
                 Compress = compress, ConstantWind = m_WindSimulation.constantWind,
                 Strength = Strength, Cosine = cosine, Sine = sine,
-                Landscape = m_WindLandscape, UseLandscape = m_LandscapeReady, LandscapeWidth = m_Wind.TextureSize.x
+                Landscape = m_WindLandscape, UseLandscape = m_LandscapeReady, WindyHilltops = windyHilltops, LandscapeWidth = m_Wind.TextureSize.x
             };
 #if TESTCONTROL
             m_WindFieldMode = TestControl.WindField;
@@ -550,6 +599,7 @@ namespace DynamicWindSolar.Systems
             m_WrittenWindMap = map;
             m_WindMapNeedsResume = false;
             m_Wind.AddWriter(m_WindMapJob);
+            UpdateSiteWind(compress, cosine, sine);
 #if TESTCONTROL
             if (m_LandscapeReady && TestControl.TakeWindDump())
                 DumpWindField(compress, cosine, sine);
@@ -589,7 +639,8 @@ namespace DynamicWindSolar.Systems
 
         internal bool RefreshWindMap(Settings settings, bool whilePaused = false)
         {
-            if (!m_Loaded || SaveInProgress || (!whilePaused && !m_WindMapNeedsResume && m_LastWeather.HasValue))
+            if (!m_Loaded || SaveInProgress || (!whilePaused && !m_WindMapNeedsResume &&
+                m_LastWeather.HasValue && m_WindSettings == WindSettings(settings)))
                 return false;
 
 #if TESTCONTROL
@@ -618,7 +669,7 @@ namespace DynamicWindSolar.Systems
             if (!map.IsCreated || map.Length == 0)
                 return false;
 
-            ApplyWindMap(m_LastWeather.Value.Sample.Angle, settings.DynamicWind);
+            ApplyWindMap(m_LastWeather.Value.Sample.Angle, settings.DynamicWind, settings.WindBalance != WindBalanceMode.Classic);
             return true;
         }
 
@@ -820,7 +871,7 @@ namespace DynamicWindSolar.Systems
                 return;
 
             // PowerPlantAISystem reads the cached cloud value directly.
-            m_NaturalCloudValue = natural;
+            m_NaturalCloudValue = ForeignCloudOverride.HasValue ? m_Climate.cloudiness.value : natural;
             m_CloudValueWritten = effective;
             m_CloudValueWriteFrame = m_Simulation.frameIndex;
             m_SolarCloudsWritten = solarAdjustment;
@@ -1021,8 +1072,8 @@ namespace DynamicWindSolar.Systems
                     "strength={3:R}, direction change (degrees)={4:R}, angle (radians)={5:R}, wind version={6}",
                     last.Frame, last.Frame / (double)FramesPerDay, last.Clouds, sample.Strength,
                     DirectionChange, sample.Angle, WindVersion);
-                report.WriteLine("Evaluation settings | climate date={0:R}, dynamic wind={1}, prevailing strength={2}, " +
-                    "variation={3}, direction range={4}, prevailing offset={5}, seasonal wind={6}, fronts={7}",
+                report.WriteLine($"Evaluation settings | climate date={{0:R}}, {Localization.WindChangesOverTimeLabel}={{1}}, prevailing strength={{2}}, " +
+                    $"variation={{3}}, direction range={{4}}, prevailing offset={{5}}, seasonal wind={{6}}, {Localization.WeatherFrontsLabel}={{7}}",
                     last.Date, settings.Dynamic, settings.Strength, settings.Variation, settings.Direction,
                     settings.Offset, settings.Seasonal, settings.Fronts);
                 if (sample.ActiveFront is WeatherModel.Front front)

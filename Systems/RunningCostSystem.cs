@@ -32,6 +32,7 @@ namespace DynamicWindSolar.Systems
         private bool m_Loaded;
         private bool m_Failed;
         private bool m_RefreshPending;
+        private (RunningCostMode Mode, int CustomPercent) m_AppliedCostSettings;
         private uint? m_LastDiscovery;
 
         private readonly Dictionary<Entity, (Entity Prefab, double Rated, int Wind, int Solar)> m_PlantCosts =
@@ -113,6 +114,8 @@ namespace DynamicWindSolar.Systems
         {
             if (!IsActive(settings))
                 ReleaseCosts();
+            else if (m_Loaded && m_AppliedCostSettings != (settings.RunningCosts, settings.CustomRunningCost))
+                m_RefreshPending = true;
         }
 
         internal float AppliedFactor(Entity entity) => m_Share.TryGetValue(entity, out float share) ? share : 1f;
@@ -189,6 +192,7 @@ namespace DynamicWindSolar.Systems
 
             try
             {
+                m_AppliedCostSettings = (settings.RunningCosts, settings.CustomRunningCost);
                 uint frame = m_Simulation.frameIndex;
                 if (!m_LastDiscovery.HasValue || unchecked(frame - m_LastDiscovery.Value) >= TurbineSystem.UpdateInterval)
                 {
@@ -583,6 +587,7 @@ namespace DynamicWindSolar.Systems
             if (!forSave)
             {
                 m_RefreshPending = false;
+                m_AppliedCostSettings = default;
                 m_Share.Clear();
             }
             m_Target.Clear();

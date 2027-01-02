@@ -10,8 +10,28 @@ namespace DynamicWindSolar.Systems
         private bool m_DemandFixedDate;
         private double m_CurrentDemandFactor;
 
+#if TESTCONTROL
+        private void ReadDemandTemperatureForScreen(ScreenHour hour)
+        {
+            hour.DemandDate = m_Climate.currentDate;
+            hour.FixedDemandDate = m_Climate.currentDate.overrideState;
+            hour.DemandParameters = m_ElectricityParameters.TryGetSingleton<ElectricityParameterData>(out var electricity)
+                ? electricity : null;
+            hour.DemandFactor = m_Climate.temperature.overrideState ? 0 :
+                DemandTemperatureFactor(m_Climate.temperature, hour.DemandParameters);
+        }
+#endif
+
         private void ReadDemandTemperature()
         {
+#if TESTCONTROL
+            if (m_ProbeHour is { } hour)
+            {
+                (m_DemandClimateDate, m_DemandFixedDate, m_DemandParameters, m_CurrentDemandFactor) =
+                    (hour.DemandDate, hour.FixedDemandDate, hour.DemandParameters, hour.DemandFactor);
+                return;
+            }
+#endif
             m_DemandClimateDate = m_Climate.currentDate;
             m_DemandFixedDate = m_Climate.currentDate.overrideState;
             m_ElectricityParameters.CompleteDependency();
@@ -21,11 +41,13 @@ namespace DynamicWindSolar.Systems
             m_CurrentDemandFactor = m_Climate.temperature.overrideState ? 0 : DemandTemperatureFactor(m_Climate.temperature);
         }
 
-        private double DemandTemperatureFactor(float temperature)
+        private double DemandTemperatureFactor(float temperature) => DemandTemperatureFactor(temperature, m_DemandParameters);
+
+        private static double DemandTemperatureFactor(float temperature, ElectricityParameterData? parameters)
         {
-            if (!math.isfinite(temperature) || !m_DemandParameters.HasValue)
+            if (!math.isfinite(temperature) || !parameters.HasValue)
                 return 0;
-            float factor = m_DemandParameters.Value.m_TemperatureConsumptionMultiplier.Evaluate(temperature);
+            float factor = parameters.Value.m_TemperatureConsumptionMultiplier.Evaluate(temperature);
             return factor > 0 && math.isfinite(factor) ? factor : 0;
         }
 

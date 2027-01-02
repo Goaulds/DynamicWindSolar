@@ -150,8 +150,15 @@ namespace DynamicWindSolar.Systems
             "b30/Y5JEX45IWMFJWX5MYYBSZXNMZ343anwwcYEnaYQoboEtdT83ZCZDXCZEUtpDT65HU6JNX4ZRbYQ2coIqb4snZocrZHkwYVs5XzlEXi5GW3" +
             "ZJXV9JXYNNaINObY05b44uYto6Y9pBZL1GW5NFZoZMZntJZG1OZHFTZk1XYyZaaiZQZiZA");
 
-        internal static bool TryGet(float latitude, float longitude, float3[] months)
+        internal static bool TryGet(float latitude, float longitude, float3[] months
+#if TESTCONTROL
+            , out int knownPoint
+#endif
+            )
         {
+#if TESTCONTROL
+            knownPoint = -1;
+#endif
             if (!math.isfinite(latitude) || !math.isfinite(longitude) || (latitude == 0f && longitude == 0f))
                 return false;
 
@@ -160,6 +167,9 @@ namespace DynamicWindSolar.Systems
                 float2 difference = math.abs(s_KnownPoints[i] - new float2(latitude, longitude));
                 if (math.cmax(difference) > KnownRadius)
                     continue;
+#if TESTCONTROL
+                knownPoint = i;
+#endif
                 for (int month = 0; month < Months; month++)
                     months[month] = Read(i, month);
                 return true;
@@ -192,6 +202,37 @@ namespace DynamicWindSolar.Systems
             }
             return true;
         }
+
+#if TESTCONTROL
+        private static readonly string[] s_KnownNames =
+        {
+            "Brisbane", "Finland-Savo", "Patagonia", "Cyclades", "Iceland", "Texas-Amarillo", "Shanghai",
+            "Scottish-Highlands", "Innsbruck", "Canterbury-NZ", "Colorado-Grand-Mesa", "San-Francisco", "Tampere"
+        };
+
+        internal static (string Name, float Kilometres) SurveySource(float latitude, float longitude, int knownPoint)
+        {
+            if (knownPoint >= 0)
+                return (s_KnownNames[knownPoint], DistanceKm(latitude, longitude, s_KnownPoints[knownPoint]));
+
+            // The grid interpolates several nodes. Report the distance to the nearest sampled node.
+            float column = math.round((longitude - FirstLongitude) / LongitudeStep);
+            float nearestLongitude = FirstLongitude + LongitudeStep * column;
+            float distance = float.PositiveInfinity;
+            for (int row = 0; row < GridRows; row++)
+                distance = math.min(distance, DistanceKm(latitude, longitude,
+                    new float2(FirstLatitude + LatitudeStep * row, nearestLongitude)));
+            return ("grid", distance);
+        }
+
+        private static float DistanceKm(float latitude, float longitude, float2 point)
+        {
+            float2 halfDelta = math.sin(math.radians(point - new float2(latitude, longitude)) * 0.5f);
+            float haversine = halfDelta.x * halfDelta.x +
+                math.cos(math.radians(latitude)) * math.cos(math.radians(point.x)) * halfDelta.y * halfDelta.y;
+            return 6371f * 2f * math.asin(math.sqrt(math.saturate(haversine)));
+        }
+#endif
 
         private static float3 AverageRow(int row, int month)
         {

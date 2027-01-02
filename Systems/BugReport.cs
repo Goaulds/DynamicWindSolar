@@ -84,6 +84,7 @@ namespace DynamicWindSolar.Systems
                 section.WriteLine("Note: custom asset and mod names may appear below. Check them before sharing.");
                 section.WriteLine("UTC time: {0:O}", utc);
                 section.WriteLine($"Mod version: {settings.Version} (assembly {typeof(Mod).Assembly.GetName().Version})");
+                section.WriteLine($"Previous mod version: {Mod.PreviousReleaseVersion}");
                 section.WriteLine($"Game version: {Game.Version.current.fullVersion}");
                 section.WriteLine($"Unity version: {Application.unityVersion}");
                 section.WriteLine($"OS: {SystemInfo.operatingSystem}");
@@ -172,8 +173,21 @@ namespace DynamicWindSolar.Systems
         {
             foreach (var property in typeof(Settings).GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
             {
-                if (property.CanRead && property.CanWrite && (property.PropertyType == typeof(bool) || property.PropertyType == typeof(int)))
-                    report.WriteLine("{0}={1}", property.Name, property.GetValue(settings));
+                if (!property.CanRead || !property.CanWrite)
+                    continue;
+
+                var type = property.PropertyType;
+                if (type != typeof(bool) && type != typeof(int) &&
+                    type != typeof(WindBalanceMode) && type != typeof(RunningCostMode))
+                    continue;
+
+                string name = property.Name switch
+                {
+                    nameof(Settings.DynamicWind) => Localization.WindChangesOverTimeLabel,
+                    nameof(Settings.WeatherFronts) => Localization.WeatherFrontsLabel,
+                    _ => property.Name,
+                };
+                report.WriteLine("{0}={1}", name, property.GetValue(settings));
             }
         }
 

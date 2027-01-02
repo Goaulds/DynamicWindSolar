@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.5.0
+
+### New
+
+- **Wind balance** defaults to **Balanced**, with generally less wind power and shorter calm spells than in 1.4.1. Choose **Gentle** for less wind, **Strong** for more, or **Classic** for the 1.4.1 wind model.
+- The **Wind map** has **Now** for live wind and **Average** for expected yearly output. Wind streaks are clearer, and purple shadows turn with the wind.
+- Turbine panels and placement previews show expected yearly output and a site rating. Placement shows current and usual wind shadow losses.
+- The 24-hour chart has a **City use** line that shows how demand is expected to change with temperature. It uses current demand where an estimate is unavailable.
+- **Price now** at the top of forecast **Details** shows the current sell price, buy price and city service fee in ¢ per MWh.
+
+### Changed
+
+- Options are grouped into **Gameplay**, **Forecast**, **Advanced** and **Help**. You can reopen **What's new** from **Help > News**. Readings follow the game's unit and clock settings.
+- The forecast labels the renewable balance **Wind & solar result** and shows **City imports** separately.
+- Trade prices and costs update together. Missing prices and unavailable sales show a dash, and negative prices and service fees count in the totals.
+- The forecast's wind and solar bars use available capacity after budget and staffing effects. The wind bar's **Usual** marker uses the same switched-on, connected turbines. Weather losses use available capacity.
+- Wind turbine rotors now follow wind speed. They turn visibly in weak winds, spin much faster before a storm shutdown, and restart gradually.
+- The turbine panel shows separate **Wind** and **Solar** efficiency, with **Solar** shown when panels are fitted. **Details** starts closed and contains storm limits, costs, extra solar readings and the power curve with a live **Now** row.
+- Turbines show **Wind shadow** when nearby turbines are the main cause of lost output. The solar summary shows 0% efficiency at night, cloud cover during the day and snow loss when present.
+- The battery forecast warns when the first battery may run out and reduce supply, even if others still have charge. A battery can warn again after it charges.
+
+### Fixed
+
+- Paused money figures use measured production and leave out the small amount of power reserved for storm-stopped turbines' batteries.
+- **Classic** uses the 1.4.1 seasonal coordinates, paused wind readings and overnight shortage rules.
+- The new wind modes retry missing map wind measurements. The wind balance notice can still appear if you leave a city before seeing it.
+- Stopped turbines show 0% wind efficiency, and switched-off turbines stay out of storm counts. Disconnected turbines show their status and disconnected solar panels forecast zero output.
+- Running cost changes update while the game is paused. Negative half amounts round the same way in the money and trade displays.
+- The Wind map can recover on the next city load after a registration error.
+
 ## 1.4.1 (2026-12-31)
 
 ### New

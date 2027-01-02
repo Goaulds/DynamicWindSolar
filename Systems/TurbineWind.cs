@@ -5,86 +5,6 @@ using Unity.Mathematics;
 
 namespace DynamicWindSolar.Systems
 {
-    internal readonly struct TurbineWind
-    {
-        internal readonly float Ambient;
-        internal readonly float Deficit;
-        internal readonly float Gust;
-        internal readonly float Difference;
-
-        internal TurbineWind(float ambient, float deficit, float gust, float difference)
-        {
-            Ambient = ambient;
-            Deficit = deficit;
-            Gust = gust;
-            Difference = difference;
-        }
-
-        internal float StormWind => Ambient * (1f - Deficit);
-        internal bool Neutral => Deficit == 0f && Gust == 0f && Difference == 1f;
-        internal float Fraction(float rated) => FractionAt(StormWind, rated, Gust, Difference);
-
-        internal static float FractionAt(float wind, float rated, float gust, float difference)
-        {
-            float fraction = TurbineSystem.WindFraction(wind * (1f + gust), rated);
-            return math.isfinite(fraction) ? math.min(1f, fraction * difference) : float.NaN;
-        }
-
-        internal float OutputFactor(float rated)
-        {
-            float baseline = TurbineSystem.WindFraction(Ambient, rated);
-            float adjusted = Fraction(rated);
-            return baseline > 0f && math.isfinite(adjusted) ? adjusted / baseline : 1f;
-        }
-
-        internal float ShadowLoss(float rated)
-        {
-            float unshaded = UnshadedFraction(rated);
-            return unshaded > 0f ? math.saturate(1f - Fraction(rated) / unshaded) : 0f;
-        }
-
-        internal static float ShadowImpact(double unshaded, double shaded)
-        {
-            if (unshaded == 0 && shaded == 0)
-                return 0f;
-            return unshaded > 0 ? (float)((unshaded - shaded) / unshaded) : float.NaN;
-        }
-
-        internal float UnshadedFraction(float rated) => FractionAt(Ambient, rated, Gust, Difference);
-
-        internal static bool Enabled(Settings settings) => settings != null &&
-            (settings.SmallTurbineDifferences || settings.LocalGusts || settings.WindShadow);
-
-        internal static float SmallDifference(float3 position)
-        {
-            if (!math.all(math.isfinite(position)))
-                return 1f;
-            uint hash = math.hash((int3)math.round(position));
-            unchecked
-            {
-                hash = (hash ^ (hash >> 16)) * 0x7feb352du;
-                hash = (hash ^ (hash >> 15)) * 0x846ca68bu;
-                hash ^= hash >> 16;
-            }
-            return 0.98f + (hash >> 8) * (0.04f / 16777215f);
-        }
-
-        // A bounded sum of spatial waves. Each has zero mean and a slow phase drift in the moving air.
-        internal static float LocalGust(float2 position, double2 drift, uint frame)
-        {
-            double2 point = (double2)position - drift;
-            double minutes = frame * (1440.0 / WindSystemExtension.FramesPerDay);
-            float gust = 0.04f * Wave(point, new float2(0.012f, 0.009f), minutes, 29, 0.3f) +
-                0.025f * Wave(point, new float2(-0.006f, 0.017f), minutes, 37, 2.1f) +
-                0.015f * Wave(point, new float2(0.010f, -0.005f), minutes, 43, 4.7f);
-            return math.clamp(0.5f * gust, -0.04f, 0.04f);
-        }
-
-        private static float Wave(double2 point, float2 frequency, double minutes, int period, float phase) =>
-            math.sin((float)((math.dot(point, (double2)frequency) + minutes % period / period * (2 * Math.PI) + phase) %
-                (2 * Math.PI)));
-    }
-
     internal sealed class WindFarm
     {
         private const float Expansion = 0.075f;
@@ -130,6 +50,79 @@ namespace DynamicWindSolar.Systems
             }
         }
 
+        // The Average map projects the same pair into every occupied direction class.
+        internal readonly struct MapWake
+        {
+            private readonly float2 m_Offset;
+            private readonly float m_HeightSquared, m_SourceRadius, m_TargetRadius, m_Spread, m_Fade;
+
+            internal MapWake(Site source, Site target, bool g45)
+            {
+                m_Offset = target.Position.xz - source.Position.xz;
+                m_HeightSquared = math.square(target.Hub - source.Hub);
+                m_SourceRadius = 0.5f * source.Diameter;
+                m_TargetRadius = 0.5f * target.Diameter;
+                m_Spread = 2f * Expansion / source.Diameter;
+                m_Fade = 0.45f * (1f - math.smoothstep((g45 ? 9f : 11f) * source.Diameter,
+                    Reach(source.Diameter, g45), math.length(m_Offset)));
+            }
+
+            internal float Deficit(float2 direction, MapOverlap table)
+            {
+                float downwind = math.dot(m_Offset, direction);
+                if (downwind <= 0f)
+                    return 0f;
+                float across = m_Offset.y * direction.x - m_Offset.x * direction.y;
+                float separationSquared = across * across + m_HeightSquared;
+                float radius = m_SourceRadius + Expansion * downwind;
+                if (separationSquared >= math.square(radius + m_TargetRadius))
+                    return 0f;
+                float overlap = radius >= m_TargetRadius && separationSquared <= math.square(radius - m_TargetRadius)
+                    ? 1f : table.Read(radius, m_TargetRadius, math.sqrt(separationSquared));
+                float spread = 1f + m_Spread * downwind;
+                return m_Fade * math.smoothstep(0f, m_SourceRadius, downwind) * overlap / (spread * spread);
+            }
+        }
+
+        internal sealed class MapOverlap
+        {
+            private const int Intervals = 48;
+            private const int Stride = Intervals + 1;
+            private readonly float[] m_Overlap = new float[Stride * Stride];
+
+            internal IEnumerable<int> Build()
+            {
+                for (int row = 0; row <= Intervals; row++)
+                {
+                    float small = row / (float)Intervals;
+                    m_Overlap[row * Stride] = 1f;
+                    for (int col = 1; col < Intervals; col++)
+                    {
+                        float t = col / (float)Intervals;
+                        // The first row is the limiting area of a unit circle cut by a straight line.
+                        float line = 2f * t - 1f;
+                        m_Overlap[row * Stride + col] = row == 0
+                            ? (float)((Math.Acos(line) - line * Math.Sqrt(1f - line * line)) / Math.PI)
+                            : RotorOverlap(1f, small, 1f - small + 2f * small * t);
+                    }
+                    yield return 0;
+                }
+            }
+
+            internal float Read(float wake, float rotor, float distance)
+            {
+                float small = math.min(wake, rotor), large = math.max(wake, rotor);
+                float ratio = small / large;
+                float row = ratio * Intervals;
+                float col = math.saturate((distance - (large - small)) / (2f * small)) * Intervals;
+                int y = math.min((int)row, Intervals - 1), x = math.min((int)col, Intervals - 1);
+                int index = y * Stride + x;
+                float low = math.lerp(m_Overlap[index], m_Overlap[index + 1], col - x);
+                float high = math.lerp(m_Overlap[index + Stride], m_Overlap[index + Stride + 1], col - x);
+                return math.lerp(low, high, row - y) * (wake < rotor ? ratio * ratio : 1f);
+            }
+        }
+
         internal sealed class Geometry
         {
             internal readonly int[] Order;
@@ -168,13 +161,49 @@ namespace DynamicWindSolar.Systems
         private Geometry m_Live;
         private float m_LiveAngle;
 
-        internal void Begin() => m_Candidates.Clear();
+        internal bool G45 { get; private set; }
+
+        internal void Begin(bool g45)
+        {
+            if (G45 != g45)
+            {
+                Clear();
+                G45 = g45;
+            }
+            m_Candidates.Clear();
+        }
         internal void Add(Site site) => m_Candidates.Add(site);
 
         internal void AddMapSource(Site site)
         {
             IndexSource(site, m_Sites.Count);
             m_Sites.Add(site);
+        }
+
+        internal IEnumerator<int> BuildIndexedPairs()
+        {
+            m_Pairs = new List<Pair>[m_Sites.Count];
+            for (int source = 0; source < m_Sites.Count; source++)
+            {
+                var site = m_Sites[source];
+                if (site.Diameter <= 0f)
+                    continue;
+                float reach = Reach(site.Diameter, G45);
+                foreach (int receiver in Nearby(site.Position.xz, reach))
+                {
+                    if (source != receiver)
+                    {
+                        var target = m_Sites[receiver];
+                        float2 offset = target.Position.xz - site.Position.xz;
+                        if (target.Diameter > 0f && math.lengthsq(offset) <= reach * reach)
+                        {
+                            m_Pairs[receiver] ??= new List<Pair>();
+                            m_Pairs[receiver].Add(new Pair { Source = source, Offset = offset, HeightOffset = target.Hub - site.Hub });
+                        }
+                    }
+                    yield return 0;
+                }
+            }
         }
 
         internal void Clear()
@@ -243,13 +272,30 @@ namespace DynamicWindSolar.Systems
             return geometry;
         }
 
+        internal bool TryForecastGeometry(float angle, out Geometry geometry) =>
+            m_Forecast.TryGetValue(ForecastSector(angle), out geometry);
+
+        internal IEnumerator<int> PrepareForecast(float angle)
+        {
+            int sector = ForecastSector(angle);
+            if (m_Forecast.ContainsKey(sector))
+                yield break;
+            var geometry = new Geometry(m_Sites.Count);
+            foreach (int step in BuildGeometryBatches(SectorAngle(sector), geometry))
+                yield return step;
+            if (!m_Forecast.ContainsKey(sector))
+                m_Forecast.Add(sector, geometry);
+        }
+
         internal static float ForecastAngle(float angle) => ForecastSector(angle) * TurnStep;
 
-        private static int ForecastSector(float angle)
+        internal const int ForecastSectors = (int)(360f / TurnStep);
+        internal static float SectorAngle(int sector) => sector * TurnStep;
+
+        internal static int ForecastSector(float angle)
         {
-            const int sectors = (int)(360f / TurnStep);
-            int sector = (int)math.round(angle / TurnStep) % sectors;
-            return sector < 0 ? sector + sectors : sector;
+            int sector = (int)math.round(angle / TurnStep) % ForecastSectors;
+            return sector < 0 ? sector + ForecastSectors : sector;
         }
 
         private List<Pair>[] BuildPairs()
@@ -269,7 +315,7 @@ namespace DynamicWindSolar.Systems
                 var site = m_Candidates[source];
                 if (site.Diameter <= 0f)
                     continue;
-                float reach = Reach(site.Diameter);
+                float reach = Reach(site.Diameter, G45);
                 foreach (int receiver in Nearby(site.Position.xz, reach))
                 {
                     if (source == receiver)
@@ -291,17 +337,28 @@ namespace DynamicWindSolar.Systems
             if (!m_Grid.TryGetValue(cell, out var occupants))
                 m_Grid.Add(cell, occupants = new List<int>());
             occupants.Add(index);
-            m_MaxReach = math.max(m_MaxReach, Reach(site.Diameter));
+            m_MaxReach = math.max(m_MaxReach, Reach(site.Diameter, G45));
         }
 
         private Geometry BuildGeometry(float angle)
         {
+            var geometry = new Geometry(m_Sites.Count);
+            foreach (int _ in BuildGeometryBatches(angle, geometry)) { }
+            return geometry;
+        }
+
+        private IEnumerable<int> BuildGeometryBatches(float angle, Geometry geometry)
+        {
             int count = m_Sites.Count;
-            var geometry = new Geometry(count);
             float2 prevailing = default;
-            foreach (var site in m_Sites)
+            for (int i = 0; i < count; i++)
+            {
+                var site = m_Sites[i];
                 if (site.Diameter > 0f)
                     prevailing += site.Direction;
+                if ((i & 63) == 63)
+                    yield return 0;
+            }
             prevailing = Rotate(math.normalizesafe(prevailing, new float2(0f, 1f)), angle);
 
             var projection = new float[count];
@@ -310,37 +367,47 @@ namespace DynamicWindSolar.Systems
             {
                 starts[i] = i;
                 projection[i] = m_Sites[i].Diameter > 0f ? math.dot(m_Sites[i].Position.xz, prevailing) : 0f;
+                if ((i & 63) == 63)
+                    yield return 0;
             }
             Array.Sort(projection, starts);
 
             for (int receiver = 0; receiver < count; receiver++)
             {
+                if ((receiver & 15) == 15)
+                    yield return 0;
                 if (m_Pairs[receiver] == null)
                     continue;
                 var target = m_Sites[receiver];
                 float2 direction = Rotate(target.Direction, angle);
+                int edge = 0;
                 foreach (var pair in m_Pairs[receiver])
                 {
                     float diameter = m_Sites[pair.Source].Diameter;
-                    float deficit = PairDeficit(pair.Offset, pair.HeightOffset, diameter, target.Diameter, direction);
+                    float deficit = PairDeficit(pair.Offset, pair.HeightOffset, diameter, target.Diameter, direction, G45);
                     if (deficit > 0f)
                     {
                         geometry.Incoming[receiver] ??= new List<Wake>();
                         geometry.Incoming[receiver].Add(new Wake(pair.Source, deficit));
                     }
+                    if ((++edge & 63) == 0)
+                        yield return 0;
                 }
             }
             var visited = new byte[count];
             int next = 0;
-            foreach (int index in starts)
-                OrderWakes(geometry, index, visited, ref next);
-            return geometry;
+            for (int i = 0; i < starts.Length; i++)
+            {
+                OrderWakes(geometry, starts[i], visited, ref next);
+                if ((i & 63) == 63)
+                    yield return 0;
+            }
         }
 
         internal Site this[int index] => m_Sites[index];
 
         internal IEnumerable<int> Nearby(Site site) =>
-            Nearby(site.Position.xz, math.max(m_MaxReach, Reach(site.Diameter)));
+            Nearby(site.Position.xz, math.max(m_MaxReach, Reach(site.Diameter, G45)));
 
         private IEnumerable<int> Nearby(float2 point, float reach)
         {
@@ -355,19 +422,19 @@ namespace DynamicWindSolar.Systems
                         yield return occupant;
         }
 
-        internal static float PairDeficit(Site source, Site target, float angle) =>
+        internal float PairDeficit(Site source, Site target, float angle) =>
             PairDeficit(source, target, Rotate(target.Direction, angle));
 
-        internal static float PairDeficit(Site source, Site target, float2 direction)
+        internal float PairDeficit(Site source, Site target, float2 direction)
         {
             float2 offset = target.Position.xz - source.Position.xz;
-            float reach = Reach(source.Diameter);
+            float reach = Reach(source.Diameter, G45);
             if (source.Diameter <= 0f || target.Diameter <= 0f || math.lengthsq(offset) > reach * reach)
                 return 0f;
-            return PairDeficit(offset, target.Hub - source.Hub, source.Diameter, target.Diameter, direction);
+            return PairDeficit(offset, target.Hub - source.Hub, source.Diameter, target.Diameter, direction, G45);
         }
 
-        private static float PairDeficit(float2 offset, float height, float diameter, float targetDiameter, float2 direction)
+        private static float PairDeficit(float2 offset, float height, float diameter, float targetDiameter, float2 direction, bool g45)
         {
             float x = math.dot(offset, direction);
             if (x <= 0f)
@@ -380,7 +447,7 @@ namespace DynamicWindSolar.Systems
                 return 0f;
             float spread = 1f + 2f * Expansion * x / diameter;
             float fade = math.smoothstep(0f, 0.5f * diameter, x) *
-                (1f - math.smoothstep(11f * diameter, Reach(diameter), math.length(offset)));
+                (1f - math.smoothstep((g45 ? 9f : 11f) * diameter, Reach(diameter, g45), math.length(offset)));
             return 0.45f * overlap * fade / (spread * spread);
         }
 
@@ -419,7 +486,13 @@ namespace DynamicWindSolar.Systems
         }
 #endif
 
-        internal static float Reach(float diameter) => 12f * diameter;
+        internal static float Reach(float diameter, bool g45) => (g45 ? 10f : 12f) * diameter;
+
+        internal static bool UsesG45(Settings settings) => settings.WindBalance != WindBalanceMode.Classic;
+
+        internal static float WakeActivity(float stormFactor, float ambient, float rated, bool g45) =>
+            !g45 || stormFactor <= 0f || ambient <= rated ? stormFactor :
+                stormFactor * (1f - 0.7f * math.smoothstep(rated, 1.8f * rated, ambient));
 
         internal static float WakeWidth(float diameter, float distance) => diameter + 2f * Expansion * distance;
 

@@ -46,7 +46,20 @@ namespace DynamicWindSolar.Systems
 
         internal (float Height, float Diameter) WakeDimensions(Entity entity, Entity prefab)
         {
+            if (TryReadReplacementRotor(entity, out var replacement, out float offset))
+                return (replacement.Hub + offset, replacement.Diameter);
+
             var geometry = GetRotorGeometry(prefab);
+            if (!geometry.FromBone && m_RotorFallbackLogged.Add(prefab))
+                Mod.Log.Info($"Wind rotor geometry uses model bounds | {RotorPrefabName(prefab)}.");
+            return (geometry.Hub, geometry.Diameter);
+        }
+
+        private float ReadSiteHeight(Entity entity, Entity prefab) =>
+            TryReadReplacementRotor(entity, out var rotor, out float offset) ? rotor.Top + offset : ReadHubHeight(EntityManager, prefab);
+
+        private bool TryReadReplacementRotor(Entity entity, out RotorGeometry replacement, out float offset)
+        {
             if (entity != Entity.Null && EntityManager.HasBuffer<InstalledUpgrade>(entity))
             {
                 foreach (var installed in EntityManager.GetBuffer<InstalledUpgrade>(entity, true))
@@ -54,21 +67,23 @@ namespace DynamicWindSolar.Systems
                     if (!EntityManager.HasComponent<PrefabRef>(installed.m_Upgrade))
                         continue;
                     var upgrade = EntityManager.GetComponentData<PrefabRef>(installed.m_Upgrade).m_Prefab;
-                    var replacement = GetRotorGeometry(upgrade);
+                    replacement = GetRotorGeometry(upgrade);
                     if (!replacement.FromBone)
                         continue;
 
                     // Replacement meshes are relative to the installed upgrade, not the placement cursor.
-                    float offset = EntityManager.HasComponent<Transform>(installed.m_Upgrade) &&
+                    offset = EntityManager.HasComponent<Transform>(installed.m_Upgrade) &&
                         EntityManager.HasComponent<Transform>(entity)
                         ? EntityManager.GetComponentData<Transform>(installed.m_Upgrade).m_Position.y -
                             EntityManager.GetComponentData<Transform>(entity).m_Position.y : 0f;
-                    return (replacement.Hub + (math.isfinite(offset) ? offset : 0f), replacement.Diameter);
+                    if (!math.isfinite(offset))
+                        offset = 0f;
+                    return true;
                 }
             }
-            if (!geometry.FromBone && m_RotorFallbackLogged.Add(prefab))
-                Mod.Log.Info($"Wind rotor geometry uses model bounds | {RotorPrefabName(prefab)}.");
-            return (geometry.Hub, geometry.Diameter);
+            replacement = default;
+            offset = 0f;
+            return false;
         }
 
         private string RotorPrefabName(Entity prefab) =>
@@ -96,9 +111,11 @@ namespace DynamicWindSolar.Systems
                     var mesh = subMesh.m_SubMesh;
                     if (!EntityManager.HasBuffer<ProceduralBone>(mesh))
                         continue;
-                    foreach (var bone in EntityManager.GetBuffer<ProceduralBone>(mesh, true))
+                    var bones = EntityManager.GetBuffer<ProceduralBone>(mesh, true);
+                    for (int i = 0; i < bones.Length; i++)
                     {
-                        if (bone.m_Type != BoneType.WindTurbineRotation)
+                        var bone = bones[i];
+                        if (bone.m_Type != BoneType.WindTurbineRotation && !IsSwitchedRotorBone(mesh, i, bone.m_Type))
                             continue;
                         float hub = (subMesh.m_Position + math.rotate(subMesh.m_Rotation, bone.m_ObjectPosition)).y;
                         if (!math.isfinite(hub))
@@ -173,7 +190,10 @@ namespace DynamicWindSolar.Systems
             Mod.Log.Info($"Wind wake output loss (%) | 5 source diameters, flat ground, 60% of receiver rated wind, " +
                 $"strength={settings.WindShadowStrength}% | receivers: {string.Join(", ", Array.ConvertAll(sizes, x => RotorPrefabName(x.Prefab)))}.");
             var direction = new float2(0f, 1f);
-            float baseline = WindFraction(0.6f, 1f);
+            bool boost = PowerBoostEnabled(settings);
+            var farm = new WindFarm();
+            farm.Begin(WindFarm.UsesG45(settings));
+            float baseline = TurbineWind.FractionAt(0.6f, 1f, 0f, 1f, boost);
             foreach (var (prefab, geometry) in sizes)
             {
                 var source = new WindFarm.Site(prefab, default, (geometry.Hub, geometry.Diameter), direction, 0f);
@@ -183,9 +203,9 @@ namespace DynamicWindSolar.Systems
                     var target = sizes[i].Geometry;
                     var receiver = new WindFarm.Site(sizes[i].Prefab, new float3(0f, 0f, 5f * geometry.Diameter),
                         (target.Hub, target.Diameter), direction, 0f);
-                    float wake = WindFarm.PairDeficit(source, receiver, 0f);
+                    float wake = farm.PairDeficit(source, receiver, 0f);
                     float deficit = WindFarm.CombineDeficits(wake * wake, WindFarm.Strength(settings));
-                    float loss = 100f * (1f - WindFraction(0.6f * (1f - deficit), 1f) / baseline);
+                    float loss = 100f * (1f - new TurbineWind(0.6f, deficit, 0f, 1f, boost, farm.G45).Fraction(1f) / baseline);
                     losses[i] = FormattableString.Invariant($"{loss:F1}");
                 }
                 Mod.Log.Info($"Wind wake | {RotorPrefabName(prefab)}: {string.Join(" | ", losses)}");

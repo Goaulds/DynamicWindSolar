@@ -1,4 +1,5 @@
 const path = require("path");
+const { DefinePlugin } = require("webpack");
 const MOD = require("./mod.json");
 const MiniCssExtractPlugin = require("mini-css-extract-plugin");
 const { CSSPresencePlugin } = require("./tools/css-presence");
@@ -102,6 +103,9 @@ module.exports = {
     outputModule: true,
   },
   plugins: [
+    new DefinePlugin({
+      DWS_TESTCONTROL: JSON.stringify(process.env.DWS_UI_TESTCONTROL?.toLowerCase() === "true"),
+    }),
     new MiniCssExtractPlugin(),
     new CSSPresencePlugin(),
     {

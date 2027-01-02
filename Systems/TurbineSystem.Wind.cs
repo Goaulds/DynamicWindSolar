@@ -12,7 +12,7 @@ namespace DynamicWindSolar.Systems
 {
     public partial class TurbineSystem
     {
-        private struct WindSite
+        internal struct WindSite
         {
             public Entity Entity;
             public Entity Prefab;
@@ -37,6 +37,11 @@ namespace DynamicWindSolar.Systems
         private bool m_LocalWindFailed;
 
         internal bool LocalWindEnabled(Settings settings) => !m_LocalWindFailed && TurbineWind.Enabled(settings);
+
+        internal bool PowerBoostEnabled(Settings settings) =>
+            !m_LocalWindFailed && settings != null && WindBalance.UsesTrialF(settings, settings.WindBalance);
+
+        internal bool WindOutputEnabled(Settings settings) => LocalWindEnabled(settings) || PowerBoostEnabled(settings);
 
         internal TurbineWind GetLocalWind(Entity entity, float ambient) =>
             m_LocalWind.TryGetValue(entity, out var wind) ? wind : new TurbineWind(ambient, 0f, 0f, 1f);
@@ -201,7 +206,7 @@ namespace DynamicWindSolar.Systems
             if (!settings.WindShadow)
                 return null;
             var terrain = ReadWakeTerrain();
-            m_WindFarm.Begin();
+            m_WindFarm.Begin(WindFarm.UsesG45(settings));
             foreach (var site in m_WindSites)
             {
                 var dimensions = WakeDimensions(site.Entity, site.Prefab);
@@ -216,7 +221,8 @@ namespace DynamicWindSolar.Systems
 
         private TurbineWind SampleLocalWind(Settings settings, WindSite site, uint frame, float deficit, float blend)
         {
-            if (settings.WindShadow && m_LocalWind.TryGetValue(site.Entity, out var previous))
+            if (settings.WindShadow && m_LocalWind.TryGetValue(site.Entity, out var previous) &&
+                previous.G45 == WindFarm.UsesG45(settings))
                 deficit = math.lerp(previous.Deficit, deficit, blend);
             return WindAt(settings, site.Position, math.length(site.Wind), deficit, frame, usual: false);
         }
@@ -243,12 +249,13 @@ namespace DynamicWindSolar.Systems
             float gust = !usual && settings.LocalGusts && math.all(math.isfinite(position))
                 ? TurbineWind.LocalGust(position.xz, m_GustDrift, frame) : 0f;
             float difference = settings.SmallTurbineDifferences ? TurbineWind.SmallDifference(position) : 1f;
-            return new TurbineWind(ambient, deficit, gust, difference);
+            return new TurbineWind(ambient, deficit, gust, difference, PowerBoostEnabled(settings), WindFarm.UsesG45(settings));
         }
 
-        internal static float WakeActivity(StormState storm) => storm.Stopped ? 0f : storm.Factor;
+        internal static float WakeActivity(StormState storm, float ambient, float rated, bool g45) =>
+            WindFarm.WakeActivity(storm.Stopped ? 0f : storm.Factor, ambient, rated, g45);
 
-        internal bool HasTwoBuiltTurbines()
+        internal bool HasBuiltTurbines(int minimum)
         {
             m_Turbines.CompleteDependency();
             EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
@@ -260,7 +267,7 @@ namespace DynamicWindSolar.Systems
                     continue;
                 var prefab = EntityManager.GetComponentData<PrefabRef>(entity).m_Prefab;
                 if (EntityManager.HasComponent<WindPoweredData>(prefab) &&
-                    EntityManager.GetComponentData<WindPoweredData>(prefab).m_Production > 0 && ++count >= 2)
+                    EntityManager.GetComponentData<WindPoweredData>(prefab).m_Production > 0 && ++count >= minimum)
                     return true;
             }
             return false;
@@ -335,6 +342,7 @@ namespace DynamicWindSolar.Systems
                 if (shadow)
                 {
                     var farm = new WindFarm();
+                    farm.Begin(WindFarm.UsesG45(settings));
                     foreach (var site in sites)
                         farm.Add(new WindFarm.Site(site.Entity, AtTerrain(site.Position, ref terrain),
                             WakeDimensions(site.Entity, site.Prefab), site.Wind, angle));
@@ -354,7 +362,8 @@ namespace DynamicWindSolar.Systems
                     float cutOut = site.BaseRated * cutOutMultiplier;
                     float factor = cutOut > 0f && math.isfinite(wind.StormWind) ? StormThrottle(wind.StormWind, cutOut) : 1f;
                     float efficiency = efficiencies[i];
-                    activity[i] = efficiency > 0f && ambient > 0f && site.Rated > 0f ? factor : 0f;
+                    activity[i] = efficiency > 0f && ambient > 0f && site.Rated > 0f
+                        ? WindFarm.WakeActivity(factor, ambient, site.Rated, wind.G45) : 0f;
                     double output = efficiency == 0f ? 0 :
                         site.Production * (double)wind.Fraction(site.Rated) * efficiency * factor / ForecastSystem.UnitsPerMegawatt;
                     results[i] = (WindSystemExtension.ToKilometresPerHour(wind.StormWind * (1f + wind.Gust)), output);
@@ -441,7 +450,8 @@ namespace DynamicWindSolar.Systems
                     if (remaining == 0f)
                         continue;
                     withEffects += rated.m_Production * (double)wind.Fraction(rated.m_MaximumWind) * remaining;
-                    withoutEffects += rated.m_Production * (double)WindFraction(wind.Ambient, rated.m_MaximumWind) * remaining;
+                    withoutEffects += rated.m_Production *
+                        (double)TurbineWind.FractionAt(wind.Ambient, rated.m_MaximumWind, 0f, 1f, wind.Boost) * remaining;
                 }
                 float heading = math.lengthsq(direction) > 0f
                     ? (math.degrees(math.atan2(direction.x, direction.y)) + 360f) % 360f : float.NaN;

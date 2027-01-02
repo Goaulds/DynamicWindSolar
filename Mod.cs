@@ -23,21 +23,50 @@ namespace DynamicWindSolar
         private Localization m_Localization;
 
         internal static Settings Options { get; private set; }
+        internal static WhatsNew News { get; private set; }
+        internal static string PreviousReleaseVersion => News?.PreviousVersion ?? "unknown";
+        internal static bool IsCurrentWorld(World world) => s_World == world;
 
         internal static T GetSystem<T>() where T : ComponentSystemBase =>
             s_World != null && s_World.IsCreated ? s_World.GetExistingSystemManaged<T>() : null;
 
+        private sealed class WindBalanceSettingsProbe
+        {
+            public WindBalanceMode WindBalance { get; set; } = (WindBalanceMode)(-1);
+        }
+
         public void OnLoad(UpdateSystem updateSystem)
         {
-            Log.Info($"{Name} {Settings.ReleaseVersion} loaded.");
+            Api.RegionalWeather.Clear();
 
+            bool hadSettings = false, hadWindBalance = false;
+            AssetDatabase.global.LoadSettings<WindBalanceSettingsProbe>(nameof(DynamicWindSolar), (settings, _) =>
+            {
+                hadSettings = true;
+                hadWindBalance |= settings.WindBalance != (WindBalanceMode)(-1);
+            });
             Options = new Settings(this);
             Options.RegisterInOptionsUI();
             m_Localization = new Localization(Options);
             var localizationManager = GameManager.instance.localizationManager;
             foreach (var locale in localizationManager.GetSupportedLocales())
                 localizationManager.AddSource(locale, m_Localization);
-            AssetDatabase.global.LoadSettings(nameof(DynamicWindSolar), Options, new Settings(this));
+            var defaults = new Settings(this);
+            AssetDatabase.global.LoadSettings(nameof(DynamicWindSolar), Options, defaults);
+            News = new WhatsNew(Settings.ReleaseVersion, Options.LastRunVersion);
+            var startup = News.PrepareStartup(Options.FirstVersion, Options.LastSeenNewsVersion,
+                Options.WindBalanceNoticeEligibility, hadSettings, hadWindBalance);
+            Log.Info($"{Name} loaded | previous version={PreviousReleaseVersion}, current version={Settings.ReleaseVersion}.");
+            if (startup.NeedsSave)
+            {
+                Options.FirstVersion = startup.FirstVersion;
+                Options.LastRunVersion = Settings.ReleaseVersion;
+                Options.LastSeenNewsVersion = startup.SeenVersion;
+                Options.WindBalanceNoticeEligibility = startup.Eligibility;
+                var cleanup = new Cleanup();
+                cleanup.Run("saving settings", () => Options.ApplyAndSave());
+                cleanup.Report("Mod startup");
+            }
             s_AppliedSimulationSettings = SimulationSettings(Options);
 
             s_World = updateSystem.World;
@@ -46,6 +75,12 @@ namespace DynamicWindSolar
             updateSystem.UpdateAfter<WindSystemExtension, WindSystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<DiagnosticsSystem, WindSystemExtension>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<TurbineSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateBefore<RegionalWeatherSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
+            updateSystem.UpdateAt<RegionalWeatherSystem>(SystemUpdatePhase.MainLoop);
+#if TESTCONTROL
+            updateSystem.UpdateAt<MapSurveySystem>(SystemUpdatePhase.MainLoop);
+            s_World.GetOrCreateSystemManaged<MapSurveySystem>().SetDefaults(defaults);
+#endif
             updateSystem.UpdateBefore<RunningCostOwnershipSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateBefore<SolarCloudApplySystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
             updateSystem.UpdateAfter<SolarCloudRestoreSystem, PowerPlantAISystem>(SystemUpdatePhase.GameSimulation);
@@ -61,7 +96,9 @@ namespace DynamicWindSolar
             updateSystem.UpdateAfter<WindShadowTooltipSystem, TempRenewableElectricityProductionTooltipSystem>(SystemUpdatePhase.UITooltip);
             s_World.GetOrCreateSystemManaged<TurbineInfoSection>();
             s_World.GetOrCreateSystemManaged<SolarInfoSection>();
+            s_World.GetOrCreateSystemManaged<TurbineSummarySection>();
             updateSystem.UpdateBefore<PreSerialize<WindSystemExtension>>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateBefore<PreSerialize<WindMapSystem>, PreSerialize<WindSystemExtension>>(SystemUpdatePhase.Serialize);
             updateSystem.UpdateBefore<PreSerialize<TurbineSystem>>(SystemUpdatePhase.Serialize);
             updateSystem.UpdateBefore<PreSerialize<RunningCostSystem>>(SystemUpdatePhase.Serialize);
             updateSystem.UpdateBefore<PreSerialize<RenewableBatterySystem>>(SystemUpdatePhase.Serialize);
@@ -73,10 +110,17 @@ namespace DynamicWindSolar
             LogSettings();
         }
 
+        internal static void RequestWhatsNew()
+        {
+            News?.Request();
+            GetSystem<ForecastSystem>()?.RefreshWhatsNew();
+        }
+
         internal static void SettingsChanged()
         {
             if (s_World == null || !s_World.IsCreated)
                 return;
+            GetSystem<ForecastSystem>()?.RefreshWhatsNew();
             // Defer settings changes until the save finishes writing.
             s_SettingsUpdatePending = GetSystem<WindSystemExtension>()?.SaveInProgress == true;
             if (s_SettingsUpdatePending)
@@ -90,6 +134,7 @@ namespace DynamicWindSolar
             {
                 cleanup.Run("weather settings", () => GetSystem<WindSystemExtension>()?.ApplySettings(Options));
                 cleanup.Run("turbine settings", () => GetSystem<TurbineSystem>()?.ApplySettings(Options));
+                cleanup.Run("wind refresh", () => GetSystem<WindSystemExtension>()?.RefreshWindMap(Options));
                 s_AppliedSimulationSettings = simulationSettings;
             }
             cleanup.Run("running cost settings", () => GetSystem<RunningCostSystem>()?.ApplySettings(Options));
@@ -106,7 +151,7 @@ namespace DynamicWindSolar
         }
 
         private static object SimulationSettings(Settings settings) =>
-            (settings.DynamicWind, settings.WindStrength, settings.PrevailingDirectionOffset, settings.SeasonalWind,
+            (settings.DynamicWind, settings.WindBalance, settings.WindStrength, settings.PrevailingDirectionOffset, settings.SeasonalWind,
                 settings.WindVariation, settings.WindDirectionRange, settings.HubHeight, settings.StormControl,
                 settings.CutOutWind, settings.RealisticRotorSpeed, settings.WindDependentNoise, settings.SmallTurbineDifferences, settings.LocalGusts,
                 settings.WindShadow, settings.WindShadowStrength, settings.PassingClouds, settings.SeasonalSunshine,
@@ -125,7 +170,7 @@ namespace DynamicWindSolar
         private static void LogSettings()
         {
             var settings = Options;
-            Log.Info($"Settings changed | Dynamic wind={settings.DynamicWind}, prevailing strength={settings.WindStrength}%, " +
+            Log.Info($"Settings changed | {Localization.WindChangesOverTimeLabel}={settings.DynamicWind}, prevailing strength={settings.WindStrength}%, " +
                 $"prevailing offset={settings.PrevailingDirectionOffset} degrees, seasonal wind={settings.SeasonalWind}, " +
                 $"variation={settings.WindVariation}%, direction range={settings.WindDirectionRange} degrees, " +
                 $"hub height={settings.HubHeight}, storm control={settings.StormControl}, cut-out={settings.CutOutWind}%, " +
@@ -137,7 +182,7 @@ namespace DynamicWindSolar
                 $"seasonal sunshine={settings.SeasonalSunshine}, enhanced solar loss={settings.EnhancedSolarLoss}, " +
                 $"overcast solar loss={settings.OvercastSolarLoss}%, sun tracking={settings.SunTracking}, snow on solar panels={settings.SnowOnSolarPanels}, " +
                 $"batteries work without sun or wind={settings.SolarBatteriesAtNight}, " +
-                $"fronts={settings.WeatherFronts}, " +
+                $"{Localization.WeatherFrontsLabel}={settings.WeatherFronts}, " +
                 $"running costs={settings.RunningCosts}, custom running cost={settings.CustomRunningCost}%, " +
                 $"notifications={settings.ShowNotifications}, forecast notifications={settings.ForecastNotifications}, " +
                 $"forecast uncertainty={settings.ForecastUncertainty}%, " +
@@ -146,10 +191,18 @@ namespace DynamicWindSolar
 
         public void OnDispose()
         {
+            Api.RegionalWeather.Clear();
+            News = null;
             var cleanup = new Cleanup();
+#if TESTCONTROL
+            cleanup.Run("map survey", () => GetSystem<MapSurveySystem>()?.FinishLoad());
+#endif
             cleanup.Run("wind map", () => GetSystem<WindMapSystem>()?.Stop());
+            cleanup.Run("solar tracker lock", () => GetSystem<SolarTrackerLockSystem>()?.Release());
             cleanup.Run("solar tracker bounds", () => GetSystem<SolarTrackerPrefabSystem>()?.RestoreBounds());
             cleanup.Run("wind shadow notice", () => GetSystem<ForecastSystem>()?.CloseWindShadowNotice());
+            cleanup.Run("wind balance notice", () => GetSystem<ForecastSystem>()?.CloseWindBalanceNotice());
+            cleanup.Run("update news", () => GetSystem<ForecastSystem>()?.CloseWhatsNew());
             cleanup.Run("running costs", () => GetSystem<RunningCostSystem>()?.ApplySettings(null));
             cleanup.Run("weather", () => GetSystem<WindSystemExtension>()?.ApplySettings(null));
             cleanup.Run("turbines", () => GetSystem<TurbineSystem>()?.ApplySettings(null));

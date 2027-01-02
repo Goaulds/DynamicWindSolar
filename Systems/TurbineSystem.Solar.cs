@@ -34,8 +34,8 @@ namespace DynamicWindSolar.Systems
         private readonly Dictionary<Entity, (float Baseline, bool ProtectBattery)> m_TrackingFactorsToRestore =
             new Dictionary<Entity, (float, bool)>();
         private readonly List<Entity> m_RestoredTrackingFactors = new List<Entity>();
-        private readonly Dictionary<Entity, float?> m_StormRotorFactors = new Dictionary<Entity, float?>();
-        private readonly List<Entity> m_RestoredStormRotors = new List<Entity>();
+        private readonly Dictionary<Entity, (float? Production, float? Visual)> m_RotorFactorsToRestore = new();
+        private readonly List<Entity> m_RestoredRotorFactors = new List<Entity>();
         private float m_MixedSun = float.NaN;
         private bool m_MixedOutputFailed;
         private bool m_StormRotorFailed;
@@ -56,7 +56,7 @@ namespace DynamicWindSolar.Systems
         {
             var settings = Mod.Options;
             InvalidateTrackerGains(settings, forProduction);
-            RestoreStormRotorFactors();
+            RestoreRotorFactors();
             RestoreOutputFactorsAfterSave();
             RestoreTrackingFactors();
             // Read live membership once per refresh, even if a paused edit leaves the frame unchanged.
@@ -79,7 +79,7 @@ namespace DynamicWindSolar.Systems
                 {
                     var entity = entry.Key;
                     var output = entry.Value;
-                    if (m_OutputFactorsToRestore.ContainsKey(entity) || m_StormRotorFactors.ContainsKey(entity) ||
+                    if (m_OutputFactorsToRestore.ContainsKey(entity) || m_RotorFactorsToRestore.ContainsKey(entity) ||
                         m_TrackingFactorsToRestore.ContainsKey(entity))
                         continue;
                     if (!CanWriteMixedOutput(entity) || !EntityManager.HasComponent<PrefabRef>(entity))
@@ -106,7 +106,7 @@ namespace DynamicWindSolar.Systems
                     {
                         output.Sun = null;
                         var currentWind = new TurbineWind(math.length(output.ProductionWind), output.Wind.Deficit,
-                            output.Wind.Gust, output.Wind.Difference);
+                            output.Wind.Gust, output.Wind.Difference, output.Wind.Boost, output.Wind.G45);
                         ApplyOrdinaryOutput(site, currentWind, storm);
                         continue;
                     }
@@ -122,9 +122,9 @@ namespace DynamicWindSolar.Systems
                     float factor = tracked > 0
                         ? MixedFactor(site, output.ProductionWind, output.Wind, storm.Factor, m_MixedSun, targetSun)
                         : baseline;
-                    // Keep the untracked wind adjustment when it independently exceeds the tracking limit.
+                    // Trial F uses the solar cap in SolarLight.Combined. Keep the legacy combined cap for Classic.
                     float cap = math.max(SolarLight.MaxTrackingFactor, baseline);
-                    if (factor > cap)
+                    if (!output.Wind.Boost && factor > cap)
                     {
                         float blend = (cap - baseline) / (factor - baseline);
                         targetSun = math.lerp(fixedSun, targetSun, blend);
@@ -160,15 +160,17 @@ namespace DynamicWindSolar.Systems
                 {
                     var entity = entry.Key;
                     var site = entry.Value.Site;
-                    var wind = entry.Value.Wind;
+                    var wind = site.SolarProduction > 0 ? entry.Value.Wind.WithoutBoost() : entry.Value.Wind;
+                    if (m_LocalWind.ContainsKey(entity))
+                        m_LocalWind[entity] = wind;
                     var storm = GetStormState(entity);
                     try
                     {
                         if (!CanWriteMixedOutput(entity))
                             ReleaseOutputFactor(entity);
-                        else if (m_OutputFactorsToRestore.ContainsKey(entity) || m_StormRotorFactors.ContainsKey(entity))
+                        else if (m_OutputFactorsToRestore.ContainsKey(entity) || m_RotorFactorsToRestore.ContainsKey(entity))
                         {
-                            QueueOutputRestoration(entity, reapply: true, storm.Factor * wind.OutputFactor(site.Rated));
+                            QueueOutputRestoration(entity, reapply: true, storm.Factor * OrdinaryWindFactor(site, wind));
                             m_SettingsUpdatePending = true;
                         }
                         else
@@ -188,7 +190,7 @@ namespace DynamicWindSolar.Systems
 
         private bool ApplySolarOutputFactor(Entity entity, float baseline, float tracked, bool protectBattery, bool forProduction)
         {
-            if (m_OutputFactorsToRestore.ContainsKey(entity) || m_StormRotorFactors.ContainsKey(entity) ||
+            if (m_OutputFactorsToRestore.ContainsKey(entity) || m_RotorFactorsToRestore.ContainsKey(entity) ||
                 m_TrackingFactorsToRestore.ContainsKey(entity))
                 return false;
             if (forProduction && tracked != baseline && math.isfinite(tracked))
@@ -210,7 +212,7 @@ namespace DynamicWindSolar.Systems
             foreach (var entry in m_TrackingFactorsToRestore)
             {
                 Entity entity = entry.Key;
-                if (m_StormRotorFactors.ContainsKey(entity) || m_OutputFactorsToRestore.ContainsKey(entity))
+                if (m_RotorFactorsToRestore.ContainsKey(entity) || m_OutputFactorsToRestore.ContainsKey(entity))
                     continue;
                 try
                 {
@@ -244,20 +246,21 @@ namespace DynamicWindSolar.Systems
         private static float MixedFactor(WindSite site, float2 vector, TurbineWind sampled, float storm,
             float vanillaSun, float targetSun)
         {
-            var wind = new TurbineWind(math.length(vector), sampled.Deficit, sampled.Gust, sampled.Difference);
-            float ordinary = storm * wind.OutputFactor(site.Rated);
+            var wind = new TurbineWind(math.length(vector), sampled.Deficit, sampled.Gust, sampled.Difference, sampled.Boost, sampled.G45);
             float adjusted = wind.Fraction(site.Rated);
-            if (site.Production <= 0 || !math.isfinite(targetSun) || vanillaSun <= 0f || !math.isfinite(adjusted))
-                return ordinary;
+            // A valid nighttime sample still has a wind contribution to fit in Trial F.
+            bool noSolar = wind.Boost && vanillaSun == 0f && targetSun == 0f;
+            if (site.Production <= 0 || !math.isfinite(targetSun) || (!noSolar && vanillaSun <= 0f) || !math.isfinite(adjusted))
+                return storm * OrdinaryWindFactor(site, wind);
 
             var rated = new WindPoweredData { m_Production = site.Production, m_MaximumWind = site.Rated };
             float baseline = PowerPlantAISystem.GetWindProduction(rated, new Wind { m_Wind = vector }, 1f).x;
             double total = baseline + site.SolarProduction * (double)vanillaSun;
             if (!math.isfinite(total) || total <= 1e-6)
-                return ordinary;
+                return storm * OrdinaryWindFactor(site, wind);
 
             // Fit the shared building factor to total output using the same wind target with or without tracking.
-            double targetWind = (wind.Neutral ? baseline : site.Production * (double)adjusted) * storm;
+            double targetWind = (wind.Neutral && !wind.Lifted(site.Rated) ? baseline : site.Production * (double)adjusted) * storm;
             return (float)((targetWind + site.SolarProduction * (double)targetSun) / total);
         }
 
@@ -278,13 +281,34 @@ namespace DynamicWindSolar.Systems
         }
 
         private static TurbineWind ProductionWind(MixedOutput output) =>
-            new TurbineWind(math.length(output.ProductionWind), output.Wind.Deficit, output.Wind.Gust, output.Wind.Difference);
+            new TurbineWind(math.length(output.ProductionWind), output.Wind.Deficit, output.Wind.Gust,
+                output.Wind.Difference, output.Wind.Boost, output.Wind.G45);
 
         internal (double Wind, double Solar, double FloorLeak, double Chargeable) ReadCurrentOutput(Entity entity,
             ElectricityProducer producer, int ratedWind, int ratedSolar, float windFraction, float efficiency,
-            StormState storm, float clearSun, float solarFraction, bool? disconnected = null)
+            StormState storm, float clearSun, float solarFraction, bool? disconnected = null, bool estimatePausedWind = false)
         {
             double measured = math.max(0, producer.m_Capacity);
+            if (estimatePausedWind && ratedWind > 0 && m_Simulation.selectedSpeed == 0f)
+            {
+                if (efficiency == 0f || (disconnected ?? ReadDisconnectionStatus(entity) != null))
+                    return default;
+
+                // While paused, the producer has not run with the new wind.
+                double wind = storm.Factor == 0f ? 0 : ratedWind * (double)windFraction * efficiency * storm.Factor;
+                double solar = 0;
+                if (ratedSolar > 0)
+                {
+                    if (m_MixedOutput.TryGetValue(entity, out var pausedOutput) && pausedOutput.Site.SolarProduction == ratedSolar &&
+                        pausedOutput.Sun is float effectiveSun)
+                        solarFraction = effectiveSun;
+                    else
+                        solarFraction *= storm.Factor;
+                    solar = ForecastSystem.SolarOutput(ratedSolar, efficiency, solarFraction);
+                }
+                return (wind, solar, 0, measured);
+            }
+
             if (efficiency == 0f || measured == 0 || (disconnected ?? (ratedSolar > 0 && ReadDisconnectionStatus(entity) != null)))
                 return default;
             if (ratedWind <= 0)
@@ -386,7 +410,7 @@ namespace DynamicWindSolar.Systems
             float current = ReadDisabledFactor(buffer, out _) ?? 1f;
             float original = OriginalOutputFactor(entity, current);
             float fixedFactor = baseline == 1f ? original : ResolveOutputFactor(entity, buffer, original, baseline, protectBattery, out _);
-            if (baseline != 1f && !OutputFactorChanged(buffer, current, fixedFactor))
+            if (baseline != 1f && !ProductionFactorChanged(entity, buffer, current, fixedFactor))
                 fixedFactor = current;
             return SolarProductionEfficiency(buffer, fixedFactor);
         }
@@ -477,15 +501,27 @@ namespace DynamicWindSolar.Systems
             return false;
         }
 
+        // Rotors driven by wind speed alone never read building efficiency, so nothing has to be swapped for them.
+        private bool RotorsReadEfficiency()
+        {
+            if (m_RotorLimits.Count == 0)
+                return true;
+            foreach (var entry in m_RotorLimits)
+                if (!entry.Value.WindOnly)
+                    return true;
+            return false;
+        }
+
         // Procedural rotor speeds are shared by every instance of a mesh. Object interpolation
         // needs a per-turbine zero for storm stops that leave solar production or battery efficiency.
-        internal void StopStormRotors()
+        internal void PrepareRotorFactors()
         {
             if (SaveInProgress)
                 return;
 
-            RestoreStormRotorFactors();
-            if (!HasStormLimits || m_StormRotorFailed)
+            RestoreRotorFactors();
+            bool boost = PowerBoostEnabled(Mod.Options) && RotorsReadEfficiency();
+            if ((!HasStormLimits && !boost) || m_StormRotorFailed)
                 return;
 
             try
@@ -494,7 +530,7 @@ namespace DynamicWindSolar.Systems
                 foreach (var entry in m_StormLimits)
                 {
                     var entity = entry.Key;
-                    if (!entry.Value.State.Stopped || m_StormRotorFactors.ContainsKey(entity))
+                    if (!entry.Value.State.Stopped || m_RotorFactorsToRestore.ContainsKey(entity))
                         continue;
 
                     bool mixed = m_MixedOutput.TryGetValue(entity, out var solar) && solar.Site.SolarProduction > 0;
@@ -502,12 +538,7 @@ namespace DynamicWindSolar.Systems
                     if (!mixed && !battery)
                         continue;
 
-                    if (!completed)
-                    {
-                        EntityManager.CompleteDependencyBeforeRO<Building>();
-                        EntityManager.CompleteDependencyBeforeRO<Efficiency>();
-                        completed = true;
-                    }
+                    CompleteRotorReads();
                     if (!CanWriteMixedOutput(entity) || EntityManager.HasComponent<Temp>(entity))
                         continue;
 
@@ -515,22 +546,56 @@ namespace DynamicWindSolar.Systems
                     float? original = ReadDisabledFactor(buffer, out int index);
                     if ((!mixed && original != output.Written) || RoundedEfficiency(original ?? 1f, OtherEfficiency(buffer)) < 1f)
                         continue;
-                    m_StormRotorFactors.Add(entity, original);
+                    m_RotorFactorsToRestore.Add(entity, (original, 0f));
                     WriteDisabledFactor(entity, index, 0f);
+                }
+
+                if (boost)
+                {
+                    // Shared meshes can still read building efficiency. Give interpolation the same
+                    // underlying factor used for rotor compensation, while keeping storm stops above.
+                    foreach (var entry in m_OutputFactors)
+                    {
+                        var entity = entry.Key;
+                        var output = entry.Value;
+                        if (output.Original == output.Written || !m_LocalWind.ContainsKey(entity) ||
+                            m_RotorFactorsToRestore.ContainsKey(entity) || GetStormState(entity).Stopped)
+                            continue;
+
+                        CompleteRotorReads();
+                        if (!CanWriteMixedOutput(entity) || EntityManager.HasComponent<Temp>(entity))
+                            continue;
+
+                        var buffer = EntityManager.GetBuffer<Efficiency>(entity, true);
+                        if (ReadDisabledFactor(buffer, out int index) != output.Written)
+                            continue;
+
+                        m_RotorFactorsToRestore.Add(entity, (output.Written, output.Original));
+                        WriteDisabledFactor(entity, index, output.Original);
+                    }
+                }
+
+                void CompleteRotorReads()
+                {
+                    if (completed)
+                        return;
+                    EntityManager.CompleteDependencyBeforeRO<Building>();
+                    EntityManager.CompleteDependencyBeforeRO<Efficiency>();
+                    completed = true;
                 }
             }
             catch (Exception e)
             {
                 var cleanup = new Cleanup();
-                cleanup.Run("storm rotor efficiency", () => RestoreStormRotorFactors(cleanup));
+                cleanup.Run("storm rotor efficiency", () => RestoreRotorFactors(cleanup));
                 cleanup.Record("storm rotor stop", e, DisableStormRotorStop);
                 cleanup.Report("Disabling storm rotor stop");
             }
         }
 
-        internal void RestoreStormRotorFactors(Cleanup cleanup = null)
+        internal void RestoreRotorFactors(Cleanup cleanup = null)
         {
-            if (m_StormRotorFactors.Count == 0)
+            if (m_RotorFactorsToRestore.Count == 0)
                 return;
             try
             {
@@ -543,7 +608,7 @@ namespace DynamicWindSolar.Systems
             }
 
             Exception failure = null;
-            foreach (var entry in m_StormRotorFactors)
+            foreach (var entry in m_RotorFactorsToRestore)
             {
                 try
                 {
@@ -551,19 +616,19 @@ namespace DynamicWindSolar.Systems
                     if (EntityManager.HasBuffer<Efficiency>(entity))
                     {
                         var buffer = EntityManager.GetBuffer<Efficiency>(entity, true);
-                        if (ReadDisabledFactor(buffer, out int index) == 0f)
-                            WriteDisabledFactor(entity, index, entry.Value);
+                        if (ReadDisabledFactor(buffer, out int index) == entry.Value.Visual)
+                            WriteDisabledFactor(entity, index, entry.Value.Production);
                     }
-                    m_RestoredStormRotors.Add(entity);
+                    m_RestoredRotorFactors.Add(entity);
                 }
                 catch (Exception e)
                 {
                     failure ??= e;
                 }
             }
-            foreach (var entity in m_RestoredStormRotors)
-                m_StormRotorFactors.Remove(entity);
-            m_RestoredStormRotors.Clear();
+            foreach (var entity in m_RestoredRotorFactors)
+                m_RotorFactorsToRestore.Remove(entity);
+            m_RestoredRotorFactors.Clear();
 
             if (failure != null)
                 ReportStormRotorRestoreFailure(failure, cleanup);
@@ -599,7 +664,7 @@ namespace DynamicWindSolar.Systems
 #endif
             var interpolation = World.GetExistingSystemManaged<ObjectInterpolateSystem>();
             if (interpolation?.Enabled == true && interpolation.ShouldRunSystem())
-                World.GetExistingSystemManaged<TurbineSystem>()?.StopStormRotors();
+                World.GetExistingSystemManaged<TurbineSystem>()?.PrepareRotorFactors();
         }
     }
 
@@ -612,7 +677,7 @@ namespace DynamicWindSolar.Systems
 #endif
             var turbines = World.GetExistingSystemManaged<TurbineSystem>();
             if (turbines?.SaveInProgress == false)
-                turbines.RestoreStormRotorFactors();
+                turbines.RestoreRotorFactors();
         }
     }
 }

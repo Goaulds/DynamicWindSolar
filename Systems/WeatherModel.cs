@@ -4,11 +4,14 @@ namespace DynamicWindSolar.Systems
 {
     internal static class WeatherModel
     {
+        internal const float FramesPerDay = 262144f;
+        internal const int WindReadInterval = 512;
         internal const double FrontSpacing = 2.5;
-        private const double FrontRise = 0.02;
+        private const double FrontRise = ForecastBands.FrontRise;
         private const double FrontHold = 0.15;
-        private const double FrontDecay = 0.13;
+        private const double FrontDecay = ForecastBands.FrontDecay;
         private const double FrontTurnDecay = 0.30;
+        internal const float SlowWindTransition = 2f / 24;
 
         internal readonly struct Front
         {
@@ -44,20 +47,28 @@ namespace DynamicWindSolar.Systems
             public readonly Front? ActiveFront;
             public readonly float CloudIncrease;
             public readonly float BackgroundStrength;
+            internal readonly float UnclampedBackgroundStrength;
+            internal readonly float SlowNoise, SlowWeight;
+            internal readonly Front? WindFront;
 
-            public Sample(float strength, float angle, Front? activeFront, float cloudIncrease, float backgroundStrength)
+            public Sample(float strength, float angle, Front? activeFront, float cloudIncrease, float backgroundStrength,
+                float unclampedBackgroundStrength, float slowNoise = 0f, float slowWeight = 0f, Front? windFront = null)
             {
                 Strength = strength;
                 Angle = angle;
                 ActiveFront = activeFront;
                 CloudIncrease = cloudIncrease;
                 BackgroundStrength = backgroundStrength;
+                UnclampedBackgroundStrength = unclampedBackgroundStrength;
+                SlowNoise = slowNoise;
+                SlowWeight = slowWeight;
+                WindFront = windFront;
             }
         }
 
-        internal static (float Strength, float Direction) PrevailingWind(Settings settings, float3 season)
+        private static (float Strength, float Direction) Background(Settings settings, float3 season, WindBalance balance)
         {
-            float strength = math.clamp(settings.WindStrength, 25, 200) / 100f;
+            float strength = balance.InitialStrength;
             float direction = math.clamp(settings.PrevailingDirectionOffset, -180, 180);
             if (settings.SeasonalWind)
             {
@@ -67,22 +78,36 @@ namespace DynamicWindSolar.Systems
             return (strength, direction);
         }
 
-        internal static float ClampNonFrontStrength(float strength) => math.clamp(strength, 0.1f, 2f);
-
-        internal static Sample Evaluate(double day, float date, Settings settings, float naturalCloudiness,
-            SeasonalClimate climate, uint frontSeed) =>
-            Evaluate(day, date, settings, naturalCloudiness, climate, settings.WeatherFronts ? ActiveFront(day, frontSeed) : null);
-
-        internal static Sample Evaluate(double day, float date, Settings settings, float naturalCloudiness,
-            SeasonalClimate climate, Front? activeFront, float windFactor = 1f, float directionError = 0f)
+        internal static (float Strength, float Direction) PrevailingWind(Settings settings, float3 season, WindBalance balance)
         {
-            var (strength, direction) = PrevailingWind(settings, climate.Sample(date));
+            var (strength, direction) = Background(settings, season, balance);
+            return (balance.Limit(strength), direction);
+        }
+
+        internal static Sample Evaluate(double day, float date, Settings settings, float naturalCloudiness,
+            SeasonalClimate climate, WindBalance balance, uint frontSeed, bool synthetic = false)
+        {
+            Front? active = null, windFront = null;
+            if (settings.WeatherFronts)
+                active = FrontAt(day, frontSeed, synthetic, balance.UsesTrialF(settings), out windFront);
+            return Evaluate(day, date, settings, naturalCloudiness, climate, balance, active, windFront: windFront);
+        }
+
+        internal static Sample Evaluate(double day, float date, Settings settings, float naturalCloudiness,
+            SeasonalClimate climate, WindBalance balance, Front? activeFront, float windFactor = 1f,
+            float directionError = 0f, Front? windFront = null)
+        {
+            var (strength, direction) = Background(settings, climate.Sample(date), balance);
+            float slow = 0f, slowWeight = 0f;
+            bool trial = balance.UsesTrialF(settings);
             if (settings.DynamicWind)
             {
-                float slow = Noise(day * 0.8, 11.3f);
+                slow = trial ? SlowWindNoise(day, windFront ?? activeFront) : Noise(day * 0.8, 11.3f);
                 float gust = Noise(day * 4.0, 47.9f);
                 float clouds = math.isfinite(naturalCloudiness) ? math.saturate(naturalCloudiness) - 0.25f : 0f;
                 float variation = math.clamp(settings.WindVariation, 10, 100) / 100f;
+                if (trial)
+                    slowWeight = strength * variation * 0.7f;
                 strength *= 1f + variation * (0.7f * slow + 0.4f * gust + 0.3f * clouds);
                 float turn = Noise(day * 0.6, 83.1f);
                 direction += math.clamp(settings.WindDirectionRange, 0, 180) * turn * math.abs(turn);
@@ -92,9 +117,9 @@ namespace DynamicWindSolar.Systems
             if (directionError != 0f)
                 angle += directionError;
 
-            float background = ClampNonFrontStrength(strength);
+            float background = balance.Limit(strength);
             if (!(activeFront is Front front))
-                return new Sample(background, angle, null, 0f, background);
+                return new Sample(background, angle, null, 0f, background, strength, slow, slowWeight, windFront);
 
             double age = day - front.StartDay;
             float rise = math.smoothstep(0f, 1f, (float)(age / FrontRise));
@@ -102,22 +127,49 @@ namespace DynamicWindSolar.Systems
             float turnDecay = 1f - math.smoothstep(0f, 1f, (float)((age - FrontRise - front.Hold - FrontDecay) / FrontTurnDecay));
             float intensity = rise * decay;
             float peakStrength = front.PeakStrength;
-            strength *= math.lerp(1f, peakStrength, intensity);
+            float frontWind = strength * math.lerp(1f, peakStrength, intensity);
             angle += math.radians(front.Turn) * rise * turnDecay;
             float frontStrength = intensity * math.saturate(math.unlerp(1f, 1.9f, peakStrength));
-            return new Sample(math.clamp(strength, 0.1f, math.lerp(2f, 2.5f, frontStrength)), angle, front,
-                intensity * front.PeakClouds, background);
+            return new Sample(balance.Limit(frontWind, math.lerp(2f, 2.5f, frontStrength)), angle, front,
+                intensity * front.PeakClouds, background, strength, slow, slowWeight, windFront);
         }
 
-        private static Front? ActiveFront(double day, uint seed)
+        internal static double WindPhaseDistance(double age, double hold) =>
+            System.Math.Max(0, System.Math.Max(-age, age - (FrontRise + hold + FrontDecay)));
+
+        internal static float SlowWindNoise(double day, Front? windFront)
         {
+            double distance = windFront is Front front ? WindPhaseDistance(day - front.StartDay, front.Hold) : SlowWindTransition;
+            return SlowWindNoise(day, SlowWindMix(distance));
+        }
+
+        internal static float SlowWindMix(double distance) => math.smoothstep(0f, SlowWindTransition, (float)distance);
+
+        internal static float SlowWindNoise(double day, float mix)
+        {
+            if (mix >= 1f)
+                return Noise(day * 3.2, 11.3f);
+            float slow = Noise(day * 0.8, 11.3f);
+            return mix == 0f ? slow : math.lerp(slow, Noise(day * 3.2, 11.3f), mix);
+        }
+
+        private static Front? FrontAt(double day, uint seed, bool synthetic, bool trial, out Front? windFront)
+        {
+            windFront = null;
 #if TESTCONTROL
-            if (TestControl.TryGetFront(day, out var scripted))
-                return scripted;
-            if (!TestControl.AutomaticFronts)
-                return null;
+            if (!synthetic)
+            {
+                if (trial && TestControl.TryGetWindFront(day, out var padded))
+                    windFront = padded;
+                if (TestControl.TryGetFront(day, out var scripted))
+                    return scripted;
+                if (!TestControl.AutomaticFronts)
+                    return null;
+            }
 #endif
             var front = FrontForSlot((uint)(day / FrontSpacing), seed);
+            if (trial && !windFront.HasValue && WindPhaseDistance(day - front.StartDay, front.Hold) < SlowWindTransition)
+                windFront = front;
             return day >= front.StartDay && day < front.StartDay + front.Duration ? front : (Front?)null;
         }
 

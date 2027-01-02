@@ -1,4 +1,5 @@
 using System;
+using Game.Buildings;
 using Game.Prefabs;
 using Game.Prefabs.Climate;
 using Game.Simulation;
@@ -9,26 +10,33 @@ namespace DynamicWindSolar.Systems
 {
     public partial class ForecastSystem
     {
-        private readonly struct ForecastWeather
+        internal readonly struct ForecastWeather
         {
             private readonly ClimateSystem m_Climate;
             private readonly ClimatePrefab m_Prefab;
             private readonly SeasonalClimate m_Season;
             private readonly float m_Date;
             private readonly int m_DaysPerYear;
-            private readonly uint m_FrontSeed;
             private readonly float? m_CloudOverride;
             private readonly bool m_SeasonalSunshine;
             internal readonly bool FrontClouds;
+            internal readonly WindBalance Balance;
 
             internal ForecastWeather(ForecastSystem forecast, Settings settings, float? cloudOverride)
+                : this(forecast.m_Climate, forecast.m_Prefabs, forecast.m_Weather, forecast.m_Time.daysPerYear,
+                    settings, cloudOverride)
             {
-                m_Climate = forecast.m_Climate;
-                forecast.m_Prefabs.TryGetPrefab<ClimatePrefab>(m_Climate.currentClimate, out m_Prefab);
-                m_Season = forecast.m_Weather.ReadSeasonalClimate();
-                m_Date = forecast.m_Weather.ClimateDate;
-                m_DaysPerYear = forecast.m_Time.daysPerYear;
-                m_FrontSeed = forecast.m_Weather.FrontSeed;
+            }
+
+            internal ForecastWeather(ClimateSystem climate, PrefabSystem prefabs, WindSystemExtension weather,
+                int daysPerYear, Settings settings, float? cloudOverride)
+            {
+                m_Climate = climate;
+                prefabs.TryGetPrefab<ClimatePrefab>(climate.currentClimate, out m_Prefab);
+                m_Season = weather.ReadSeasonalClimate();
+                m_Date = weather.ClimateDate;
+                m_DaysPerYear = daysPerYear;
+                Balance = weather.Balance(settings);
                 m_CloudOverride = cloudOverride;
                 m_SeasonalSunshine = settings.SeasonalSunshine && !FeatureFailures.Disabled(Feature.Solar);
                 FrontClouds = !cloudOverride.HasValue && !FeatureFailures.Disabled(Feature.FrontClouds);
@@ -36,30 +44,59 @@ namespace DynamicWindSolar.Systems
 
             internal float3 SeasonalSample() => m_Season.Sample(m_Date);
 
+            internal float UsualWindStrength(Settings settings) =>
+                ForecastWindEvents.UsualWindStrength(settings, m_Season, Balance, UsualWindClouds);
+
+            private float UsualWindClouds(float date) =>
+                m_Prefab != null ? m_Climate.SampleClimate(m_Prefab, date).cloudiness : m_Season.Sample(date).z;
+
+            internal float AverageClouds()
+            {
+                if (!math.isfinite(m_Date))
+                    return float.NaN;
+                float seasonal = m_Season.Sample(m_Date).z;
+                if (m_SeasonalSunshine && math.isfinite(seasonal))
+                    return seasonal;
+                return m_Prefab != null ? math.saturate(m_Climate.SampleClimate(m_Prefab, m_Date).cloudiness) : seasonal;
+            }
+
             internal WeatherModel.Sample Sample(Settings settings, ForecastRun run, double day, double offset, out float cover) =>
                 Sample(settings, run, day, offset, out cover, out _, false);
 
             internal WeatherModel.Sample Sample(Settings settings, ForecastRun run, double day, double offset,
-                out float cover, out (float Temperature, float Precipitation) snow, bool sampleSnow)
+                out float cover, out (float Background, float Front, float Shift) layers) =>
+                Sample(settings, run, day, offset, out cover, out _, false, out layers);
+
+            internal WeatherModel.Sample Sample(Settings settings, ForecastRun run, double day, double offset,
+                out float cover, out (float Temperature, float Precipitation) snow, bool sampleSnow) =>
+                Sample(settings, run, day, offset, out cover, out snow, sampleSnow, out _);
+
+            private WeatherModel.Sample Sample(Settings settings, ForecastRun run, double day, double offset,
+                out float cover, out (float Temperature, float Precipitation) snow, bool sampleSnow,
+                out (float Background, float Front, float Shift) layers)
             {
                 float date = SeasonalClimate.DateAt(m_Date, offset, m_DaysPerYear);
-                bool sampleClimate = (sampleSnow || !m_CloudOverride.HasValue) && m_Prefab != null && math.isfinite(date);
-                var climate = sampleClimate ? m_Climate.SampleClimate(m_Prefab, date) : default;
-                float clouds = m_CloudOverride ?? (sampleClimate ? climate.cloudiness : float.NaN);
-                snow = sampleSnow && sampleClimate
-                    ? WindSystemExtension.SnowClimate(m_Climate, climate.temperature, climate.precipitation) : (float.NaN, 0f);
+                float clouds = NaturalCloudAt(date, sampleSnow, out snow);
                 float weight = offset > 0 ? run.Weight(day) : 0f;
-                var weather = weight == 0
-                    ? WeatherModel.Evaluate(day, date, settings, clouds, m_Season, m_FrontSeed)
-                    : WeatherModel.Evaluate(day, date, settings, clouds, m_Season,
-                        settings.WeatherFronts ? run.ActiveFront(day) : null,
-                        1f + run.WindError(day, weight), math.radians(run.DirectionError(day, weight)));
-                float shift = m_SeasonalSunshine ? m_Season.CloudShift(date) : 0f;
+                var weather = run.EvaluateWeather(day, date, settings, clouds, m_Season, Balance, weight);
+                layers = (clouds, FrontClouds ? weather.CloudIncrease : 0f,
+                    m_SeasonalSunshine ? m_Season.CloudShift(date) : 0f);
                 cover = math.isfinite(clouds)
-                    ? math.saturate(math.saturate(clouds + (FrontClouds ? weather.CloudIncrease : 0f)) + shift) : float.NaN;
+                    ? math.saturate(math.saturate(layers.Background + layers.Front) + layers.Shift) : float.NaN;
                 if (weight != 0 && !m_CloudOverride.HasValue && math.isfinite(cover))
                     cover = run.CloudCover(day, cover, weight);
                 return weather;
+            }
+
+            internal float NaturalCloudAt(float date) => NaturalCloudAt(date, false, out _);
+
+            private float NaturalCloudAt(float date, bool sampleSnow, out (float Temperature, float Precipitation) snow)
+            {
+                bool sampleClimate = (sampleSnow || !m_CloudOverride.HasValue) && m_Prefab != null && math.isfinite(date);
+                var climate = sampleClimate ? m_Climate.SampleClimate(m_Prefab, date) : default;
+                snow = sampleSnow && sampleClimate
+                    ? WindSystemExtension.SnowClimate(m_Climate, climate.temperature, climate.precipitation) : (float.NaN, 0f);
+                return m_CloudOverride ?? (sampleClimate ? climate.cloudiness : float.NaN);
             }
         }
 
@@ -72,8 +109,24 @@ namespace DynamicWindSolar.Systems
         private float? m_SolarOutlookCloudOverride;
         private readonly (SolarLight Light, float Transmission, double Hours)[] m_SolarOutlook =
             new (SolarLight, float, double)[SolarOutlookHours];
+        private readonly double[] m_SolarOutlookSamples = new double[SolarOutlookHours];
         private readonly SolarSnow.Outlook m_PanelSnowOutlook = new SolarSnow.Outlook();
         private bool m_SolarOutlookValid;
+        private int m_SolarOutlookFirstHour;
+
+        internal readonly struct SolarOutlook
+        {
+            internal readonly double Average, Max;
+            internal readonly int BestStart, BestEnd;
+
+            internal SolarOutlook(double average, double max, int bestStart = -1, int bestEnd = -1)
+            {
+                Average = average;
+                Max = max;
+                BestStart = bestStart;
+                BestEnd = bestEnd;
+            }
+        }
 
         private static bool HasFixedDaylight => SolarTracking.HasFixedDaylight;
 
@@ -84,13 +137,15 @@ namespace DynamicWindSolar.Systems
             return light.isValid ? (-light.transform.forward.y, light.additionalData.intensity / referenceLux) : (null, 0f);
         }
 
-        private float ReadForecastCloudPenalty(Settings settings)
+        private float ReadForecastCloudPenalty(Settings settings) => ReadForecastCloudPenalty(settings, m_ElectricityParameters);
+
+        internal static float ReadForecastCloudPenalty(Settings settings, EntityQuery electricityParameters)
         {
             if (settings.EnhancedSolarLoss && !FeatureFailures.Disabled(Feature.Solar))
                 return math.clamp(settings.OvercastSolarLoss, 10, 90) / 100f;
-            m_ElectricityParameters.CompleteDependency();
-            return m_ElectricityParameters.CalculateEntityCount() == 1
-                ? m_ElectricityParameters.GetSingleton<ElectricityParameterData>().m_CloudinessSolarPenalty : 0.1f;
+            electricityParameters.CompleteDependency();
+            return electricityParameters.CalculateEntityCount() == 1
+                ? electricityParameters.GetSingleton<ElectricityParameterData>().m_CloudinessSolarPenalty : 0.1f;
         }
 
         internal static double SolarOutput(double rated, float efficiency, float sunlight)
@@ -101,8 +156,20 @@ namespace DynamicWindSolar.Systems
                 ? rated * math.max(0f, efficiency) * math.saturate(sunlight) : double.NaN;
         }
 
+        private static bool HasMissingWorkers(EntityManager entities, Entity entity)
+        {
+            if (entities.HasBuffer<Efficiency>(entity))
+                foreach (var factor in entities.GetBuffer<Efficiency>(entity, true))
+                    if (factor.m_Factor == EfficiencyFactor.NotEnoughEmployees && factor.m_Efficiency >= 0f && factor.m_Efficiency < 1f)
+                        return true;
+            return false;
+        }
+
+        private static double ClearSolarOutput(long rated, SolarLight light, int tracked, bool turbine) =>
+            light.ClearOutput(rated, TurbineSystem.TrackingShare(tracked, (int)math.min(rated, int.MaxValue)), turbine);
+
         internal SolarPanelData ReadSolarPanel(Entity entity, int rated, float efficiency, double? measuredOutput,
-            int tracked, bool turbine, string trackerStatus, bool inactive, bool missingWorkers = false)
+            int tracked, bool turbine, string trackerStatus, bool inactive, string disconnection)
         {
             double megawatts = rated / UnitsPerMegawatt;
             var (sine, _) = ReadSolarLight(m_Planet);
@@ -120,43 +187,53 @@ namespace DynamicWindSolar.Systems
             float snow = m_TurbineSystem.ReadPanelSnow(entity, turbine);
             float snowFactor = SolarSnow.Factor(snow);
             double snowOutput = cloudyOutput * snowFactor;
-            string disconnection = inactive ? Localization.SolarTurnedOff : m_TurbineSystem.ReadDisconnectionStatus(entity);
-            double output = disconnection != null ? 0 : measuredOutput / UnitsPerMegawatt ?? snowOutput;
-            double workerLoss = double.NaN, workerLossPercent = double.NaN;
-            if (disconnection == null && sunlight > 0f && missingWorkers)
+            bool available = !inactive && disconnection == null;
+            double output = available ? measuredOutput / UnitsPerMegawatt ?? snowOutput : 0;
+            bool missingWorkers = !turbine && !inactive && disconnection == null && HasMissingWorkers(EntityManager, entity);
+            double workerLoss = missingWorkers ? 0 : double.NaN, workerLossPercent = workerLoss;
+            if (missingWorkers && sunlight != 0f)
             {
-                float factor = TurbineSystem.PlantSolarFactor(light, share, snowFactor);
-                var (current, fullStaff) = m_TurbineSystem.ReadSolarStaffEfficiencies(entity, factor, protectBattery: snow > 0f);
-                float fixedSunlight = WindSystemExtension.SolarFraction(light.Fixed, cover, penalty);
-                double fullStaffOutput = SolarOutput(megawatts, fullStaff, fixedSunlight);
-                double difference = fullStaffOutput - SolarOutput(megawatts, current, fixedSunlight);
-                if (fullStaffOutput > 0 && difference >= fullStaffOutput * 0.005)
+                double fullStaffOutput, currentOutput;
+                if (!math.isfinite(sunlight))
                 {
-                    workerLoss = difference;
-                    workerLossPercent = 100 * difference / fullStaffOutput;
+                    fullStaffOutput = currentOutput = double.NaN;
                 }
+                else
+                {
+                    float factor = TurbineSystem.PlantSolarFactor(light, share, snowFactor);
+                    var (current, fullStaff) = m_TurbineSystem.ReadSolarStaffEfficiencies(entity, factor, protectBattery: snow > 0f);
+                    float fixedSunlight = WindSystemExtension.SolarFraction(light.Fixed, cover, penalty);
+                    fullStaffOutput = SolarOutput(megawatts, fullStaff, fixedSunlight);
+                    currentOutput = SolarOutput(megawatts, current, fixedSunlight);
+                }
+                workerLoss = math.isfinite(fullStaffOutput - currentOutput)
+                    ? math.max(0, fullStaffOutput - currentOutput) : double.NaN;
+                workerLossPercent = fullStaffOutput > 0 ? 100 * workerLoss / fullStaffOutput : workerLoss;
             }
-            string status = disconnection ?? (sine <= 0f ? Localization.SolarNight :
+            string status = inactive || rated == 0 ? Localization.SolarTurnedOff : disconnection ??
+                (sine <= 0f ? Localization.SolarNight :
                 lossPercent > 60 ? Localization.SolarHeavyClouds :
                 output > 0 ? Localization.SolarProducing : string.Empty);
-            var outlook = GetSolarOutlook(Mod.Options, rated, efficiency, tracked, turbine, snow, m_TurbineSystem.ReadPanelHeight(entity));
+            var outlook = GetSolarOutlook(Mod.Options, rated, available ? efficiency : 0f, tracked, turbine, snow,
+                m_TurbineSystem.ReadPanelHeight(entity));
+
             return new SolarPanelData
             {
                 Status = status, TrackerStatus = trackerStatus, SunHeight = height, CloudCover = cover * 100f,
-                CloudLoss = loss, CloudLossPercent = lossPercent, Output = output, Rated = megawatts,
+                CloudLoss = loss, CloudLossPercent = lossPercent, Output = output, Rated = available ? megawatts * efficiency : 0,
                 SnowCover = m_TurbineSystem.PanelSnowEnabled(Mod.Options, turbine) ? snow * 100f : double.NaN, SnowLoss = cloudyOutput - snowOutput, SnowLossPercent = 100f * (1f - snowFactor),
                 WorkerLoss = workerLoss, WorkerLossPercent = workerLossPercent,
-                Average = outlook?.Average ?? double.NaN, Max = outlook?.Max ?? double.NaN
+                Outlook = outlook
             };
         }
 
-        internal (double Average, double Max)? GetSolarOutlook(Settings settings, int rated, float efficiency,
+        internal SolarOutlook? GetSolarOutlook(Settings settings, int rated, float efficiency,
             int tracked, bool turbine, float snow, float height)
         {
             if (!m_Loaded || settings == null || m_Costs.SaveInProgress || !math.isfinite(efficiency) || rated <= 0)
                 return null;
             if (efficiency == 0f)
-                return (0, 0);
+                return new SolarOutlook(0, 0);
 
             uint frame = m_Simulation.frameIndex;
             double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
@@ -186,17 +263,37 @@ namespace DynamicWindSolar.Systems
             double sum = 0, max = 0;
             double previous = 0;
             float correction = m_Weather.SnowHeightCorrection(height);
-            foreach (var (light, transmission, hours) in m_SolarOutlook)
+            var samples = m_SolarOutlookSamples;
+            int peak = -1;
+            double capacity = rated / UnitsPerMegawatt * efficiency;
+            for (int i = 0; i < samples.Length; i++)
             {
+                var (light, transmission, hours) = m_SolarOutlook[i];
                 if (useSnow)
                     snow = m_PanelSnowOutlook.Advance(snow, previous, hours, correction, tracked > 0);
                 previous = hours;
-                double sunlight = light.Combined(share, turbine) * transmission * SolarSnow.Factor(useSnow ? snow : 0f);
+                double sunlight = samples[i] = light.Combined(share, turbine) * transmission * SolarSnow.Factor(useSnow ? snow : 0f);
+                if (!math.isfinite(sunlight))
+                    return null;
                 sum += sunlight;
-                max = math.max(max, sunlight);
+                if (sunlight > max)
+                {
+                    max = sunlight;
+                    peak = i;
+                }
             }
-            double capacity = rated / UnitsPerMegawatt * efficiency;
-            return (capacity * sum / SolarOutlookHours, capacity * max);
+            int start = peak, end = peak;
+            if (peak >= 0)
+            {
+                double threshold = max * 0.9;
+                while (start > 0 && samples[start - 1] >= threshold)
+                    start--;
+                while (end + 1 < samples.Length && samples[end + 1] >= threshold)
+                    end++;
+                start += m_SolarOutlookFirstHour;
+                end += m_SolarOutlookFirstHour;
+            }
+            return new SolarOutlook(capacity * sum / SolarOutlookHours, capacity * max, start, end);
         }
 
         private bool RefreshSolarOutlook(Settings settings, uint frame,
@@ -215,7 +312,7 @@ namespace DynamicWindSolar.Systems
             int daysPerYear = m_Time.daysPerYear;
             var fixedSun = fixedDaylight ? m_Weather.CurrentSolarLight(false) : default;
             float penalty = ReadForecastCloudPenalty(settings);
-            int firstHour = FirstForecastHour(clock);
+            int firstHour = m_SolarOutlookFirstHour = FirstForecastHour(clock);
             RefreshSnowOutlook(m_PanelSnowOutlook, m_TurbineSystem.PanelSnowEnabled(settings, turbine: false), settings, weather, run, day,
                 clock, latitude, dayOfYear, daysPerYear, fixedDaylight, fixedSun, penalty);
             // Use the chart's next 24 whole hours. It also draws a 25th bar beyond the outlook window.

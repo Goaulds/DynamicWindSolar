@@ -1,9 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk" InitialTargets="RejectTestControlModPublish">
 
 	<PropertyGroup>
-		<Version>1.4.1</Version>
+		<Version>1.5.0</Version>
 		<Configurations>Debug;Release</Configurations>
-		<DefaultItemExcludes>$(DefaultItemExcludes);UI/**</DefaultItemExcludes>
+		<DefaultItemExcludes>$(DefaultItemExcludes);UI/**;Tests/**</DefaultItemExcludes>
 		<ModToolPath>$([System.Environment]::GetEnvironmentVariable('CSII_TOOLPATH', 'EnvironmentVariableTarget.User'))</ModToolPath>
 		<ModToolPath Condition="'$(ModToolPath)' == ''">$(CSII_TOOLPATH)</ModToolPath>
 	
@@ -23,11 +23,13 @@
 	</PropertyGroup>
 
 	<Target Name="RejectTestControlModPublish" Condition="'$(ModPublisherCommand)' != ''">
-		<Error Condition="'$(TestControl)' == 'true'" Text="Publishing requires TestControl=false." />
+		<Error Condition="'$(TestControl)' == 'true' Or '$(DefineConstants)' != $([System.Text.RegularExpressions.Regex]::Replace('$(DefineConstants)', '(^|[;,\s])TESTCONTROL($|[;,\s])', ''))"
+			Text="Publishing requires TestControl=false and DefineConstants without TESTCONTROL." />
 	</Target>
 
-	<Target Name="RejectTestControlPublish" BeforeTargets="PrepareForPublish;Publish" Condition="'$(TestControl)' == 'true'">
-		<Error Text="Publishing requires TestControl=false." />
+	<Target Name="RejectTestControlPublish" BeforeTargets="PrepareForPublish;Publish">
+		<Error Condition="'$(TestControl)' == 'true' Or '$(DefineConstants)' != $([System.Text.RegularExpressions.Regex]::Replace('$(DefineConstants)', '(^|[;,\s])TESTCONTROL($|[;,\s])', ''))"
+			Text="Publishing requires TestControl=false and DefineConstants without TESTCONTROL." />
 	</Target>
 
 	<ItemGroup>
@@ -102,7 +104,8 @@
 	</ItemGroup>
 
 	<Target Name="BuildForecastUI" AfterTargets="Build" Condition="'$(SkipUI)' != 'true'">
-		<Exec Command="npm run build" WorkingDirectory="$(MSBuildProjectDirectory)\UI" />
+		<Exec Command="npm run build" WorkingDirectory="$(MSBuildProjectDirectory)\UI"
+			EnvironmentVariables="DWS_UI_TESTCONTROL=$(TestControl)" />
 	</Target>
 
 </Project>

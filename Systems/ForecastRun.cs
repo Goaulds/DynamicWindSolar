@@ -2,13 +2,15 @@ using System;
 
 namespace DynamicWindSolar.Systems
 {
-    internal readonly struct ForecastRun
+    internal readonly partial struct ForecastRun
     {
         private const int RunsPerDay = 8;
         internal const double Interval = 1.0 / RunsPerDay;
         private const int RunsPerNoiseKnot = 4;
-        private const double MaxFrontShift = 3.0 / 24;
-        private const double FrontSeparation = 1e-9;
+        internal const double MaxFrontShift = 3.0 / 24;
+        internal const float WindErrorLimit = 0.20f;
+        internal const float CloudErrorScale = 0.20f;
+        internal const double FrontStrengthErrorLimit = 0.15;
         private readonly double m_IssueDay;
         private readonly float m_Uncertainty;
         private readonly uint m_Seed;
@@ -47,87 +49,26 @@ namespace DynamicWindSolar.Systems
         private double Lead(double day) => Math.Max(0, Math.Min(1, (day - (m_IssueDay + Interval)) / (1 - Interval)));
         internal float Weight(double day) => m_Uncertainty * Smooth((float)Lead(day));
 
-        internal float WindError(double day, float weight) => 0.20f * weight * Noise(day * 3, 0x73c6e5bu);
+        internal float WindError(double day, float weight) => WindErrorLimit * weight * Noise(day * 3, 0x73c6e5bu);
         internal float DirectionError(double day, float weight) => 25f * weight * Noise(day * 3, 0xf1ed009bu);
+
+        internal static float CloudErrorLimit(float clouds) => CloudErrorScale * (4f * clouds * (1f - clouds));
 
         internal float CloudCover(double day, float clouds, float weight)
         {
             if (weight == 0)
                 return clouds;
 
-            float range = 0.20f * (4f * clouds * (1f - clouds));
+            float range = CloudErrorLimit(clouds);
             return Math.Max(0f, Math.Min(1f, clouds + range * weight * Noise(day * 3, 0x464aa21fu)));
         }
 
-        internal double FrontAllowance(WeatherModel.Front front) =>
-            front.Scripted ? 0 : MaxFrontShift * m_Uncertainty * Lead(front.RealStartDay);
-
-        internal (int From, int To)? ArrivalWindow(WeatherModel.Front front, double clockOrigin)
+        internal double PredictedFrontAllowance(double predictedStart, bool trial = false)
         {
-            double allowance = FrontAllowance(front);
-            if (allowance == 0)
-                return null;
-
-            return (30 * (int)Math.Floor((front.StartDay - allowance - clockOrigin) * 48),
-                30 * (int)Math.Ceiling((front.StartDay + allowance - clockOrigin) * 48));
-        }
-
-        internal WeatherModel.Front PredictFront(WeatherModel.Front front)
-        {
-            double allowance = FrontAllowance(front);
-            if (allowance == 0)
-                return front;
-
-            float strengthError = (float)(0.15 * allowance / MaxFrontShift) * Noise(front.Slot, 0x9aa579e1u);
-            float peak = 1f + (front.PeakStrength - 1f) * (1f + strengthError);
-            return new WeatherModel.Front(front.Slot, PredictedStart(front), front.Turn, peak, front.PeakClouds,
-                front.Hold, front.RealStartDay);
-        }
-
-        private double PredictedStart(WeatherModel.Front front)
-        {
-            double start = front.RealStartDay;
-            double allowance = FrontAllowance(front);
-            if (allowance == 0)
-                return start;
-
-            double shift = allowance * Noise(front.Slot, 0x54f83101u);
-            // Leave room for rounding when two fronts use opposite halves of the same gap.
-            if (shift < 0)
-            {
-                var previous = front.Slot > 0 ? WeatherModel.FrontForSlot(front.Slot - 1, m_Seed) : default;
-                double gap = front.Slot > 0 ? start - (previous.StartDay + previous.Duration) : 2 * start;
-                shift = Math.Max(shift, Math.Min(0, -0.5 * gap + FrontSeparation));
-            }
-            else if (shift > 0)
-            {
-                var next = WeatherModel.FrontForSlot(front.Slot + 1, m_Seed);
-                double gap = next.StartDay - (start + front.Duration);
-                shift = Math.Min(shift, Math.Max(0, 0.5 * gap - FrontSeparation));
-            }
-            return start + shift;
-        }
-
-        internal WeatherModel.Front? ActiveFront(double day)
-        {
-#if TESTCONTROL
-            if (TestControl.TryGetFront(day, out var scripted))
-                return scripted;
-            if (!TestControl.AutomaticFronts)
-                return null;
-#endif
-            uint first = (uint)Math.Max(0, Math.Floor((day - MaxFrontShift) / WeatherModel.FrontSpacing));
-            uint last = (uint)Math.Max(0, Math.Floor((day + MaxFrontShift) / WeatherModel.FrontSpacing));
-            for (uint slot = first; slot <= last; slot++)
-            {
-                var front = WeatherModel.FrontForSlot(slot, m_Seed);
-                if (day < front.StartDay - MaxFrontShift || day >= front.StartDay + front.Duration + MaxFrontShift)
-                    continue;
-                front = PredictFront(front);
-                if (day >= front.StartDay && day < front.StartDay + front.Duration)
-                    return front;
-            }
-            return null;
+            double maximum = MaxFrontShift * m_Uncertainty;
+            // Lead can grow by at most 1 / (1 - Interval) per day. Bound even the
+            // latest possible start using only the predicted start and that slope.
+            return Math.Min(maximum, maximum * Lead(FrontTimingStart(predictedStart, trial)) / (1 - maximum / (1 - Interval)));
         }
 
         private float Noise(double target, uint channel)

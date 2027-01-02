@@ -7,6 +7,7 @@ using Game.Buildings;
 using Game.Common;
 using Game.Prefabs;
 using Game.SceneFlow;
+using Game.Settings;
 using Game.Tools;
 using Game.UI.Localization;
 using Game.UI.Tooltip;
@@ -19,24 +20,36 @@ namespace DynamicWindSolar.Systems
 {
     public partial class WindShadowTooltipSystem : TooltipSystemBase
     {
-        private readonly TurbineSystem.PlacementWind m_Placement = new TurbineSystem.PlacementWind();
+        private TurbineSystem.PlacementWind m_Placement => m_Turbines.SitePlacement;
+        private readonly TurbineSystem.PlacementReadings m_PlacementReadings = new();
         private readonly HashSet<Entity> m_Deleting = new HashSet<Entity>();
-        private readonly StringTooltip m_Now = new StringTooltip { path = "DynamicWindSolar.WindShadowNow" };
-        private readonly StringTooltip m_Average = new StringTooltip { path = "DynamicWindSolar.OutlookAverage" };
-        private readonly StringTooltip m_Max = new StringTooltip { path = "DynamicWindSolar.OutlookMax" };
-        private readonly StringTooltip m_Usual = new StringTooltip { path = "DynamicWindSolar.WindShadowUsual" };
-        private readonly StringTooltip m_Other = new StringTooltip { path = "DynamicWindSolar.WindShadowOther" };
+        private readonly StringTooltip m_SiteRating = new StringTooltip { path = "DynamicWindSolar.SiteRating" };
+        private readonly StringTooltip m_YearlyAverage = new StringTooltip { path = "DynamicWindSolar.YearlyAverage", color = TooltipColor.Info };
+        private readonly StringTooltip m_WindNow = new StringTooltip { path = "DynamicWindSolar.PlacementWindNow", color = TooltipColor.Info };
+        private readonly StringTooltip m_Shadow = new StringTooltip { path = "DynamicWindSolar.PlacementShadow", color = TooltipColor.Info };
+        private readonly StringTooltip m_WindOutputOutlook = new StringTooltip { path = "DynamicWindSolar.PlacementOutput", color = TooltipColor.Info };
+        private readonly StringTooltip m_WindSpeedOutlook = new StringTooltip { path = "DynamicWindSolar.PlacementWind", color = TooltipColor.Info };
+        private readonly StringTooltip m_ShadowOutlook = new StringTooltip { path = "DynamicWindSolar.PlacementShadowOutlook", color = TooltipColor.Info };
+        private readonly StringTooltip m_StormOutlook = new StringTooltip { path = "DynamicWindSolar.PlacementStormOutlook", color = TooltipColor.Warning };
+        private readonly StringTooltip m_OtherTurbines = new StringTooltip { path = "DynamicWindSolar.PlacementOtherTurbines", color = TooltipColor.Info };
+        private readonly StringTooltip m_SiteStormHours = new StringTooltip { path = "DynamicWindSolar.SiteStormHours", color = TooltipColor.Warning };
         private readonly StringTooltip m_SolarAverage = new StringTooltip { path = "DynamicWindSolar.SolarOutlookAverage", color = TooltipColor.Info };
-        private readonly StringTooltip m_SolarMax = new StringTooltip { path = "DynamicWindSolar.SolarOutlookMax", color = TooltipColor.Info };
+        private readonly StringTooltip m_SolarHours = new StringTooltip { path = "DynamicWindSolar.SolarBestHours", color = TooltipColor.Info };
+        private readonly StringTooltip m_SolarHint = new StringTooltip { path = "DynamicWindSolar.SolarPlacementHint", color = TooltipColor.Info };
         private TurbineSystem m_Turbines;
         private ForecastSystem m_Forecast;
         private ToolSystem m_Tools;
         private EntityQuery m_Previews;
         private bool m_Failed;
         private bool m_SolarFailed;
+        private double m_ShadowShowAfter;
+        private double m_ShadowOutlookShowAfter;
         private int m_PreviewFrame = -1;
         private bool m_PreviewMoving;
         private (Entity Preview, Entity Prefab, Entity Original) m_CachedPreview;
+        private (Entity Prefab, Entity Original, float3 Position, WindBalanceMode Mode) m_LastSite;
+        private WindSiteClimate? m_LastSiteClimate;
+        private int m_LastSiteRatedWind;
 
         protected override void OnCreate()
         {
@@ -51,8 +64,11 @@ namespace DynamicWindSolar.Systems
         protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
             m_Failed = m_SolarFailed = false;
+            m_ShadowShowAfter = m_ShadowOutlookShowAfter = 0;
             m_PreviewFrame = -1;
+            m_LastSiteClimate = null;
             m_Placement.Clear();
+            m_PlacementReadings.Clear();
             base.OnGamePreload(purpose, mode);
         }
 
@@ -60,6 +76,49 @@ namespace DynamicWindSolar.Systems
         {
 #if TESTCONTROL
             using var update = TestDiary.MeasureUpdate(TestDiary.DiarySystem.WindTip);
+            m_ScreenTips.Clear();
+            try
+            {
+                UpdatePlacement();
+            }
+            finally
+            {
+                try
+                {
+                    if (m_ScreenTips.Count == 0)
+                        m_Forecast.RecordScreenTip("placement", null);
+                    else if (m_Forecast.ScreenTipDue)
+                        m_Forecast.RecordScreenTip("placement", string.Join("\n", m_ScreenTips.ConvertAll(ScreenTooltipText)));
+                }
+                catch (Exception e)
+                {
+                    if (!m_ScreenTipFailed)
+                        Mod.Log.Warn($"Screen diary placement sample failed: {e.Message}");
+                    m_ScreenTipFailed = true;
+                }
+            }
+        }
+
+        private readonly List<LocalizedString> m_ScreenTips = new(12);
+        private bool m_ScreenTipFailed;
+
+        private void AddMouseTooltip(StringTooltip tooltip)
+        {
+            base.AddMouseTooltip(tooltip);
+            m_ScreenTips.Add(tooltip.value);
+        }
+
+        private static string ScreenTooltipText(LocalizedString value)
+        {
+            string text = string.IsNullOrEmpty(value.id) ? value.value : ForecastSystem.ScreenText(value.id, value.value ?? value.id);
+            if (value.args != null)
+                foreach (var arg in value.args)
+                    text = text.Replace("{" + arg.Key + "}", arg.Value is LocalizedString nested ? ScreenTooltipText(nested) : arg.Value.ToString());
+            return text;
+        }
+
+        private void UpdatePlacement()
+        {
 #endif
             if (!(m_Tools.activeTool is ObjectToolSystem tool))
                 return;
@@ -71,7 +130,6 @@ namespace DynamicWindSolar.Systems
             if (settings?.ShowWindShadowWhenPlacing != true ||
                 !GameManager.instance.gameMode.IsGame() || GameManager.instance.isGameLoading)
             {
-                m_Placement.Clear();
                 return;
             }
             if (m_Turbines.SaveInProgress)
@@ -85,9 +143,10 @@ namespace DynamicWindSolar.Systems
 
                 if (prefab.TryGet<WindPowered>(out var wind))
                 {
-                    if (mode != ObjectToolSystem.Mode.Upgrade && !m_Failed && m_Turbines.WindReady && wind.m_Production > 0)
+                    if (mode != ObjectToolSystem.Mode.Upgrade && !m_Failed && wind.m_Production > 0)
                         ShowPlacement(settings, mode == ObjectToolSystem.Mode.Move);
-                    else if (!m_SolarFailed && mode == ObjectToolSystem.Mode.Move)
+                    if (!m_SolarFailed && mode == ObjectToolSystem.Mode.Move &&
+                        (m_Failed || wind.m_Production <= 0 || !m_Turbines.WindReady))
                         ShowSolarPlacement(settings, prefab, mode);
                 }
                 else if (!m_SolarFailed)
@@ -96,8 +155,7 @@ namespace DynamicWindSolar.Systems
             catch (Exception e)
             {
                 m_Failed = true;
-                m_Placement.Clear();
-                Mod.Log.Error($"Wind shadow placement tooltip failed. {e.GetType().FullName}\n" +
+                Mod.Log.Error($"Wind site placement tooltip failed. {e.GetType().FullName}\n" +
                     new System.Diagnostics.StackTrace(e, false));
             }
         }
@@ -227,7 +285,7 @@ namespace DynamicWindSolar.Systems
                     m_Forecast.GetSolarOutlook(settings, rated, efficiency, afterTracked, turbine, snow, height) is { } after)
                 {
                     m_SolarAverage.value = LocalizedString.Id(Localization.SolarTrackerOutlook,
-                        ("BEFORE", Number(before.Average, "0.00")), ("AFTER", Number(after.Average, "0.00")));
+                        ("BEFORE", Number(before.Average, 1)), ("AFTER", Number(after.Average, 1)));
                     AddMouseTooltip(m_SolarAverage);
                 }
                 return;
@@ -248,15 +306,34 @@ namespace DynamicWindSolar.Systems
 
         private void AddSolarOutlook(Settings settings, int rated, float efficiency, int tracked, bool turbine, float snow, float height)
         {
-            if (m_Forecast.GetSolarOutlook(settings, rated, efficiency, tracked, turbine, snow, height) is not { } outlook)
-                return;
-            m_SolarAverage.value = LocalizedString.Id(Localization.SolarOutlookAverage,
-                ("OUTPUT", Number(outlook.Average, "0.0")));
-            m_SolarMax.value = LocalizedString.Id(Localization.SolarOutlookMax,
-                ("OUTPUT", Number(outlook.Max, "0.0")));
+            var outlook = m_Forecast.GetSolarOutlook(settings, rated, efficiency, tracked, turbine, snow, height);
+            m_SolarAverage.value = LocalizedString.Id(Localization.SolarOutlook,
+                ("AVERAGE", Number(outlook?.Average ?? double.NaN, 1)), ("MAX", Number(outlook?.Max ?? double.NaN, 1)));
+            m_SolarHours.value = LocalizedString.Id(Localization.SolarBestHours, ("HOURS", BestHours(outlook)));
+            m_SolarHint.value = LocalizedString.Id(Localization.SolarPlacementHint);
             AddMouseTooltip(m_SolarAverage);
-            AddMouseTooltip(m_SolarMax);
+            AddMouseTooltip(m_SolarHours);
+            AddMouseTooltip(m_SolarHint);
         }
+
+        private static LocalizedString BestHours(ForecastSystem.SolarOutlook? outlook)
+        {
+            if (!outlook.HasValue)
+                return Number(double.NaN, 0);
+            var solar = outlook.Value;
+            if (solar.Max == 0)
+                return LocalizedString.Id(Localization.PanelKey("None"));
+            int start = solar.BestStart, end = solar.BestEnd;
+            var first = DayAndHour(start);
+            return start == end ? first : LocalizedString.Id(Localization.SolarBestRange,
+                ("START", first), ("END", start / 24 == end / 24 ? Hour(end) : DayAndHour(end)));
+        }
+
+        private static LocalizedString DayAndHour(int hour) => LocalizedString.Id(Localization.SolarBestSingle,
+            ("DAY", LocalizedString.Id(Localization.PanelKey(hour < 24 ? "Today" : "Tomorrow"))), ("TIME", Hour(hour)));
+
+        private static LocalizedString Hour(int hour) =>
+            LocalizedString.Value(ForecastWindEvents.Clock(hour * 60L, GameClock.UsesTwelveHours));
 
         internal static PrefabBase HeldPrefab(ObjectToolSystem tool) =>
             tool.actualMode == ObjectToolSystem.Mode.Move ? tool.prefab : tool.GetPrefab();
@@ -322,67 +399,153 @@ namespace DynamicWindSolar.Systems
                 return;
 
             EntityManager.CompleteDependencyBeforeRO<WindPoweredData>();
-            float3 position = EntityManager.GetComponentData<Transform>(preview).m_Position;
+            EntityManager.CompleteDependencyBeforeRO<InstalledUpgrade>();
+            var position = EntityManager.GetComponentData<Transform>(preview).m_Position;
+            var rated = EntityManager.GetComponentData<WindPoweredData>(prefab);
+            if (EntityManager.Exists(original) &&
+                UpgradeUtils.TryGetCombinedComponent(EntityManager, original, prefab, out WindPoweredData upgraded))
+                rated = upgraded;
+
+            var siteKey = (prefab, original, position, settings.WindBalance);
+            if (!m_LastSite.Equals(siteKey))
+            {
+                m_LastSite = siteKey;
+                m_LastSiteClimate = null;
+            }
+            var estimate = m_Placement.ReadSiteClimate(m_Turbines, settings, prefab, original, position, rated, m_Deleting, out bool pending);
+            if (!pending)
+            {
+                m_LastSiteClimate = estimate;
+                m_LastSiteRatedWind = rated.m_Production;
+            }
+            var site = m_LastSiteClimate;
+            AddSiteRating(site, m_LastSiteRatedWind / ForecastSystem.UnitsPerMegawatt, pending);
+            if (!m_Turbines.WindReady)
+                return;
             bool shadow = settings.WindShadow && m_Turbines.LocalWindEnabled(settings);
-            var (now, inWake, usual, nowMegawatts, usualMegawatts, other, outlook) = m_Placement.Estimate(m_Turbines, m_Forecast, settings,
-                preview, original, prefab, position, m_Deleting, shadow);
-            if (shadow && math.isfinite(nowMegawatts) && (math.isfinite(now) || nowMegawatts > 0))
+            if (m_PlacementReadings.Read(m_Turbines, m_Forecast, settings, preview, original, prefab, position, m_Deleting)
+                is { } previewReadings)
             {
-                m_Now.value = !inWake ? LocalizedString.Id(Localization.ShadowNowNone) :
-                    !math.isfinite(now) ? LocalizedString.Id(Localization.ShadowNowGain, ("GAIN", Number(nowMegawatts, "+0.0"))) :
-                    now == 0f ? LocalizedString.Id(Localization.ShadowNowNoLoss) :
-                    LocalizedString.Id(Localization.ShadowNow, ("SHADOW", ShadowPercent(now)),
-                        ("OUTPUT", Number(nowMegawatts, "0.0")));
-                m_Now.color = inWake && math.isfinite(now) ? LossColor(now) : TooltipColor.Success;
-                AddMouseTooltip(m_Now);
+                var (windFactor, windUnit) = SharedSettings.instance?.userInterface?.unitSystem == InterfaceSettings.UnitSystem.Freedom
+                    ? (0.621371, "mph") : (1.0, "km/h");
+                if (math.isfinite(previewReadings.RotorWind))
+                {
+                    bool nowZero = RoundsToZeroShadow(previewReadings.Now);
+                    m_WindNow.value = LocalizedString.Id(shadow && !nowZero ? Localization.PreviewWindWithShadow : Localization.PreviewWind,
+                        ("WIND", Number(previewReadings.RotorWind * windFactor, 1, " " + windUnit)),
+                        ("OUTPUT", Number(previewReadings.NowMegawatts, 1, " MW")));
+                    AddMouseTooltip(m_WindNow);
+                    if (shadow)
+                    {
+                        var (usual, usualMegawatts) = m_Turbines.PowerBoostEnabled(settings) && site is WindSiteClimate yearly
+                            ? (yearly.ShadowLoss, rated.m_Production / ForecastSystem.UnitsPerMegawatt * yearly.Output)
+                            : (previewReadings.Usual, previewReadings.UsualMegawatts);
+                        bool hasShadow = (math.isfinite(previewReadings.Now) && !nowZero) ||
+                            (math.isfinite(usual) && !RoundsToZeroShadow(usual));
+                        if (ShowShadowRow(!hasShadow, ref m_ShadowShowAfter))
+                        {
+                            m_Shadow.value = LocalizedString.Id(Localization.PreviewShadow,
+                                ("NOW", Shadow(previewReadings.Now, previewReadings.NowMegawatts)),
+                                ("USUAL", Shadow(usual, usualMegawatts)));
+                            AddMouseTooltip(m_Shadow);
+                        }
+                    }
+                }
+                if (previewReadings.Outlook is ForecastSystem.PlacementOutlook outlook)
+                    AddWindOutlook(outlook, shadow, windFactor, windUnit);
+                if (math.isfinite(previewReadings.OtherMegawatts) && math.abs(previewReadings.OtherMegawatts) >= 0.05)
+                {
+                    m_OtherTurbines.value = LocalizedString.Id(Localization.PreviewOtherTurbines,
+                        ("VALUE", Number(previewReadings.OtherMegawatts, 1, " MW", signed: true)));
+                    AddMouseTooltip(m_OtherTurbines);
+                }
             }
-            if (outlook is ForecastSystem.PlacementOutlook next)
-                AddOutlook(next, shadow);
-            if (original != Entity.Null)
+            if (site is WindSiteClimate climate && climate.CutOut > 0 && climate.StoppedHours > 0)
+            {
+                m_SiteStormHours.value = LocalizedString.Id(Localization.PreviewSiteStorm, ("HOURS", Number(climate.StoppedHours, 1)));
+                AddMouseTooltip(m_SiteStormHours);
+            }
+            if (moving && original != Entity.Null && !m_SolarFailed)
                 ShowInstalledSolar(settings, original, prefab, true, position.y);
-            if (shadow && (math.isfinite(usual) || math.isfinite(usualMegawatts) && usualMegawatts > 0))
-            {
-                m_Usual.value = !math.isfinite(usual) ? LocalizedString.Id(Localization.ShadowUsualGain, ("GAIN", Number(usualMegawatts, "+0.0"))) :
-                    math.abs(usual) < 0.005f ? LocalizedString.Id(Localization.ShadowUsualNone) :
-                    LocalizedString.Id(Localization.ShadowUsual, ("SHADOW", ShadowPercent(usual)));
-                m_Usual.color = math.isfinite(usual) ? LossColor(usual) : TooltipColor.Success;
-                AddMouseTooltip(m_Usual);
-            }
-            if (math.isfinite(other) && math.abs(other) >= 0.05)
-            {
-                m_Other.value = LocalizedString.Id(Localization.ShadowOther, ("VALUE", Number(other, "+0.0;-0.0")));
-                AddMouseTooltip(m_Other);
-            }
         }
 
-        private void AddOutlook(ForecastSystem.PlacementOutlook outlook, bool shadow)
+        private void AddSiteRating(WindSiteClimate? estimate, double rated, bool pending)
         {
-            var averageOutput = ("OUTPUT", Number(outlook.AverageOutput, "0.0"));
-            var averageWind = ("WIND", Number(outlook.AverageWind, "0"));
-            if (shadow && math.isfinite(outlook.AverageShadow))
-                m_Average.value = LocalizedString.Id(Localization.OutlookAverageShadow, averageOutput, averageWind,
-                    ("SHADOW", ShadowPercent(outlook.AverageShadow)));
-            else if (shadow)
-                m_Average.value = LocalizedString.Id(Localization.OutlookAverageShadowGain, averageOutput, averageWind,
-                    ("GAIN", Number(outlook.AverageOutput, "+0.0")));
-            else
-                m_Average.value = LocalizedString.Id(Localization.OutlookAverage, averageOutput, averageWind);
-            m_Average.color = shadow && math.isfinite(outlook.AverageShadow)
-                ? LossColor(outlook.AverageShadow, TooltipColor.Info) : TooltipColor.Info;
-            AddMouseTooltip(m_Average);
+            if (estimate is not WindSiteClimate site)
+            {
+                m_SiteRating.value = LocalizedString.Id(pending ? Localization.PreviewSitePending : Localization.PreviewSiteUnavailable);
+                m_SiteRating.color = TooltipColor.Info;
+                AddMouseTooltip(m_SiteRating);
+                m_YearlyAverage.value = LocalizedString.Id(pending ? Localization.PreviewYearlyPending : Localization.PreviewYearlyUnavailable);
+                AddMouseTooltip(m_YearlyAverage);
+                return;
+            }
 
-            m_Max.value = LocalizedString.Id(outlook.StormStop ? Localization.OutlookMaxStorm : Localization.OutlookMax,
-                ("OUTPUT", Number(outlook.MaxOutput, "0.0")), ("WIND", Number(outlook.MaxWind, "0")));
-            m_Max.color = outlook.StormStop ? TooltipColor.Warning : TooltipColor.Info;
-            AddMouseTooltip(m_Max);
+            var band = site.RatingBand;
+            m_SiteRating.value = LocalizedString.Id(Localization.PreviewSite,
+                ("RATING", LocalizedString.Id(Localization.PanelKey(band.Rating.ToString()))));
+            m_SiteRating.color = band.Tone switch
+            {
+                SiteRatingTone.Error => TooltipColor.Error,
+                SiteRatingTone.Warning => TooltipColor.Warning,
+                SiteRatingTone.Success => TooltipColor.Success,
+                _ => TooltipColor.Info
+            };
+            AddMouseTooltip(m_SiteRating);
+            m_YearlyAverage.value = LocalizedString.Id(Localization.PreviewYearlyAverage,
+                ("OUTPUT", Number(rated * site.Output, 1, " MW")), ("SHARE", Number(site.OutputPercent, 0, "%")));
+            AddMouseTooltip(m_YearlyAverage);
         }
 
-        private static LocalizedString ShadowPercent(float fraction) => Number(-fraction * 100f, "+0;-0;0");
+        private void AddWindOutlook(ForecastSystem.PlacementOutlook outlook, bool shadow, double windFactor, string windUnit)
+        {
+            m_WindOutputOutlook.value = LocalizedString.Id(Localization.PreviewWindOutputOutlook,
+                ("AVERAGE", Number(outlook.AverageOutput, 1)), ("MAX", Number(outlook.MaxOutput, 1)));
+            m_WindSpeedOutlook.value = LocalizedString.Id(Localization.PreviewWindSpeedOutlook,
+                ("AVERAGE", Number(outlook.AverageWind * windFactor, 1)), ("MAX", Number(outlook.MaxWind * windFactor, 1)),
+                ("UNIT", LocalizedString.Value(windUnit)));
+            AddMouseTooltip(m_WindOutputOutlook);
+            AddMouseTooltip(m_WindSpeedOutlook);
+            if (shadow && ShowShadowRow(RoundsToZeroShadow(outlook.AverageShadow), ref m_ShadowOutlookShowAfter))
+            {
+                m_ShadowOutlook.value = LocalizedString.Id(Localization.PreviewShadowOutlook,
+                    ("SHADOW", Shadow(outlook.AverageShadow, outlook.AverageOutput)));
+                AddMouseTooltip(m_ShadowOutlook);
+            }
+            if (outlook.StormStop)
+            {
+                m_StormOutlook.value = LocalizedString.Id(Localization.PreviewStormOutlook);
+                AddMouseTooltip(m_StormOutlook);
+            }
+        }
 
-        private static LocalizedString Number(double value, string format) =>
-            LocalizedString.Value(value.ToString(format, CultureInfo.InvariantCulture));
+        private static bool RoundsToZeroShadow(double fraction) => math.abs(fraction * 100) < 0.5;
 
-        private static TooltipColor LossColor(float fraction, TooltipColor low = TooltipColor.Success) => fraction < 0.05f ? low :
-            fraction <= 0.15f ? TooltipColor.Warning : TooltipColor.Error;
+        private static bool ShowShadowRow(bool roundsToZero, ref double showAfter)
+        {
+            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
+            // Hide zero immediately and suppress brief reappearances near the rounding boundary.
+            if (roundsToZero)
+                showAfter = now + 0.1;
+            return !roundsToZero && now >= showAfter;
+        }
+
+        private static LocalizedString Shadow(double fraction, double output) => math.isfinite(fraction)
+            ? Number(-fraction * 100, 0, "%", signed: true)
+            : Number(output > 0 ? output : double.NaN, 1, " MW", signed: true);
+
+        private static LocalizedString Number(double value, int digits, string unit = "", bool signed = false)
+        {
+            if (!math.isfinite(value))
+                return LocalizedString.Value("-");
+            string sign = value < 0 ? "-" : value > 0 && signed ? "+" : "";
+            double magnitude = math.abs(value);
+            double smallest = digits == 0 ? 1 : 0.1;
+            string format = digits == 0 ? "0" : "0.0";
+            string display = magnitude > 0 && magnitude < smallest / 2
+                ? "<" + smallest.ToString(format, CultureInfo.InvariantCulture)
+                : magnitude.ToString(format, CultureInfo.InvariantCulture);
+            return LocalizedString.Value(sign + display + unit);
+        }
     }
 }

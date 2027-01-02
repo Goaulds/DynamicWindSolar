@@ -125,26 +125,18 @@ namespace DynamicWindSolar.Systems
             UpgradeUtils.TryGetCombinedComponent(EntityManager, entity, selectedPrefab, out SolarPoweredData solar);
             int rated = math.max(0, solar.m_Production);
             bool inactive = BuildingUtils.CheckOption(EntityManager.GetComponentData<Building>(entity), BuildingOption.Inactive);
+            string disconnection = inactive ? null : m_Turbines.ReadDisconnectionStatus(entity);
             float efficiency = ForecastSystem.ReadEfficiency(EntityManager, entity, inactive, m_Turbines);
             double? output = EntityManager.HasComponent<ElectricityProducer>(entity)
                 ? m_Turbines.ReadCurrentOutput(entity, EntityManager.GetComponentData<ElectricityProducer>(entity),
-                    0, rated, 0f, efficiency, TurbineSystem.StormState.Running, 0f, 0f).Solar
+                    0, rated, 0f, efficiency, TurbineSystem.StormState.Running, 0f, 0f, disconnected: disconnection != null).Solar
                 : null;
             var upgrades = m_Turbines.ReadSolarUpgrades(entity, selectedPrefab);
             var settings = Mod.Options;
             bool tracking = m_Turbines.PlantTrackingEnabled(settings);
             int tracked = tracking ? upgrades.PlantRating : 0;
             m_Solar = m_Forecast.ReadSolarPanel(entity, rated, efficiency, output, tracked, false,
-                upgrades.Status(settings, tracking, false, inactive), inactive, !inactive && HasMissingWorkers(entity));
-        }
-
-        private bool HasMissingWorkers(Entity entity)
-        {
-            if (EntityManager.HasBuffer<Efficiency>(entity))
-                foreach (var factor in EntityManager.GetBuffer<Efficiency>(entity, true))
-                    if (factor.m_Factor == EfficiencyFactor.NotEnoughEmployees && factor.m_Efficiency >= 0f && factor.m_Efficiency < 1f)
-                        return true;
-            return false;
+                upgrades.Status(settings, tracking, false, inactive), inactive, disconnection);
         }
 
         public override void OnWriteProperties(IJsonWriter writer)

@@ -11,6 +11,13 @@ namespace DynamicWindSolar.Systems
         private bool m_Loaded;
         private bool m_HasLocation;
         private float m_MeanClouds;
+#if TESTCONTROL
+        private int m_KnownPoint;
+
+        internal (string Name, float Kilometres) SurveySource => m_HasLocation
+            ? WindClimateData.SurveySource(m_Latitude, m_Longitude, m_KnownPoint)
+            : ("generic wind", float.NaN);
+#endif
 
         internal void Reset() => m_Loaded = false;
 
@@ -22,7 +29,11 @@ namespace DynamicWindSolar.Systems
             m_Loaded = true;
             m_Latitude = latitude;
             m_Longitude = longitude;
-            m_HasLocation = WindClimateData.TryGet(latitude, longitude, m_Months);
+            m_HasLocation = WindClimateData.TryGet(latitude, longitude, m_Months
+#if TESTCONTROL
+                , out m_KnownPoint
+#endif
+                );
             m_MeanClouds = 0f;
             if (m_HasLocation)
             {

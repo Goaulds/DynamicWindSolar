@@ -45,7 +45,7 @@ namespace DynamicWindSolar.Systems
         protected override void OnUpdate()
         {
             // The lock must never reach a save.
-            if (m_Failed || m_Turbines.SaveInProgress)
+            if (Mod.Options == null || m_Failed || m_Turbines.SaveInProgress)
                 return;
             try
             {

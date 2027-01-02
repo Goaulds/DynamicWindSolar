@@ -6,9 +6,10 @@ namespace DynamicWindSolar.Systems
     internal struct SolarPanelData
     {
         internal string Status, TrackerStatus;
-        internal double SunHeight, CloudCover, CloudLoss, CloudLossPercent, Output, Rated, Average, Max;
+        internal double SunHeight, CloudCover, CloudLoss, CloudLossPercent, Output, Rated;
         internal double SnowCover, SnowLoss, SnowLossPercent;
         internal double WorkerLoss, WorkerLossPercent;
+        internal ForecastSystem.SolarOutlook? Outlook;
 
         internal static void WriteProperties(IJsonWriter writer, SolarPanelData? data)
         {
@@ -27,8 +28,9 @@ namespace DynamicWindSolar.Systems
             WriteKnown(writer, "workerLossPercent", data?.WorkerLossPercent ?? double.NaN);
             WriteKnown(writer, "output", data?.Output ?? double.NaN);
             WriteKnown(writer, "rated", data?.Rated ?? double.NaN);
-            WriteKnown(writer, "average", data?.Average ?? double.NaN);
-            WriteKnown(writer, "max", data?.Max ?? double.NaN);
+            var outlook = data?.Outlook;
+            WriteKnown(writer, "average", outlook?.Average ?? double.NaN);
+            WriteKnown(writer, "max", outlook?.Max ?? double.NaN);
         }
 
         internal static void WriteKnown(IJsonWriter writer, string name, double value)

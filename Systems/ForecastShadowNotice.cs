@@ -8,6 +8,9 @@ namespace DynamicWindSolar.Systems
     public partial class ForecastSystem
     {
         private ValueBinding<string> m_WindShadowNotice;
+        private ValueBinding<bool> m_WindBalanceNotice;
+        private Purpose? m_WindBalanceNoticePurpose;
+        private double? m_WindBalanceNoticeEnd;
         private bool m_WindShadowNoticePending;
         private bool m_WindShadowNoticeFailed;
 #if TESTCONTROL
@@ -19,24 +22,76 @@ namespace DynamicWindSolar.Systems
             AddBinding(m_WindShadowNotice = new ValueBinding<string>(Group, "windShadowNotice", string.Empty));
             AddBinding(new TriggerBinding(Group, "keepWindShadow", () => AnswerWindShadowNotice(turnOff: false)));
             AddBinding(new TriggerBinding(Group, "turnWindShadowOff", () => AnswerWindShadowNotice(turnOff: true)));
+            AddBinding(m_WindBalanceNotice = new ValueBinding<bool>(Group, "windBalanceNotice", false));
+            AddBinding(new TriggerBinding(Group, "showWindBalanceNotice", ShowWindBalanceNotice));
+            AddBinding(new TriggerBinding(Group, "closeWindBalanceNotice", CloseWindBalanceNotice));
         }
 
-        private void QueueWindShadowNotice(Purpose purpose)
+        private void QueueWindBalanceNotice(Purpose purpose)
         {
-#if TESTCONTROL
-            m_RepeatWindShadowNotice = false;
-#endif
-            var settings = Mod.Options;
-            if (purpose != Purpose.LoadGame || settings?.WindShadow != true || settings.WindShadowNoticeAnswered)
+            if (Mod.Options?.WindBalanceNoticeEligibility == WindBalanceNoticeStatus.Unknown)
+                m_WindBalanceNoticePurpose = purpose is Purpose.LoadGame or Purpose.NewGame ? purpose : null;
+            else
+                m_WindBalanceNoticePurpose = purpose == Purpose.LoadGame &&
+                    Mod.Options is { WindBalanceNoticeEligibility: WindBalanceNoticeStatus.Eligible, WindBalanceNoticeShown: false }
+                    ? purpose : null;
+        }
+
+        private void UpdateWindBalanceNotice(Settings settings)
+        {
+            if (m_WindBalanceNoticeEnd is double end && UnityEngine.Time.realtimeSinceStartupAsDouble >= end)
+                CloseWindBalanceNotice();
+            if (m_WindBalanceNoticePurpose is not Purpose purpose)
                 return;
+
             try
             {
-                m_WindShadowNoticePending = m_TurbineSystem.HasTwoBuiltTurbines();
+                bool classify = settings.WindBalanceNoticeEligibility == WindBalanceNoticeStatus.Unknown;
+                bool needsNotice = settings.WindBalance != WindBalanceMode.Classic && !settings.WindBalanceNoticeShown;
+                bool loadedSave = purpose == Purpose.LoadGame;
+                bool hasTurbines = loadedSave && (classify || needsNotice) && m_TurbineSystem.HasBuiltTurbines(1);
+                if (classify)
+                    (settings.WindBalanceNoticeEligibility, settings.LastSeenNewsVersion, settings.FirstVersion) =
+                        Mod.News.ClassifyFirstCity(loadedSave, hasTurbines, settings.LastSeenNewsVersion, settings.FirstVersion);
+
+                if (needsNotice && hasTurbines)
+                    m_WindBalanceNotice.Update(true);
+                if (classify)
+                    settings.ApplyAndSave();
             }
-            catch (Exception e)
+            catch (Exception error)
             {
-                DisableWindShadowNotice(e);
+                Mod.Log.Error($"Could not update the wind balance notice. {error}");
             }
+            finally
+            {
+                // Applying settings can refresh the news card before the notice check finishes.
+                m_WindBalanceNoticePurpose = null;
+                RefreshWhatsNew();
+            }
+        }
+
+        private void ShowWindBalanceNotice()
+        {
+            if (!m_WindBalanceNotice.value || m_WindBalanceNoticeEnd.HasValue || Mod.Options is not Settings settings)
+                return;
+            m_WindBalanceNoticeEnd = UnityEngine.Time.realtimeSinceStartupAsDouble + 15;
+            try
+            {
+                settings.WindBalanceNoticeShown = true;
+                settings.ApplyAndSave();
+            }
+            catch (Exception error)
+            {
+                Mod.Log.Error($"Could not save the wind balance notice. {error}");
+            }
+        }
+
+        internal void CloseWindBalanceNotice()
+        {
+            m_WindBalanceNoticeEnd = null;
+            m_WindBalanceNotice?.Update(false);
+            RefreshWhatsNew();
         }
 
 #if TESTCONTROL
@@ -46,7 +101,7 @@ namespace DynamicWindSolar.Systems
             {
                 try
                 {
-                    m_RepeatWindShadowNotice = m_WindShadowNoticePending = m_TurbineSystem.HasTwoBuiltTurbines();
+                    m_RepeatWindShadowNotice = m_WindShadowNoticePending = m_TurbineSystem.HasBuiltTurbines(2);
                 }
                 catch (Exception e)
                 {

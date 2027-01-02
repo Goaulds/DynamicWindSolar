@@ -6,31 +6,6 @@ namespace DynamicWindSolar.Systems
 {
     public partial class ForecastSystem
     {
-        private struct WarningWindow
-        {
-            public double? Start;
-            public double End;
-
-            public bool Overlaps(double from, double to) => Start.HasValue && from < End && to > Start.Value;
-
-            public void Observe(double from, double to, bool active, double hours, WarningWindow previous, double now)
-            {
-                if (Start.HasValue && End - Start.Value >= hours / 24 - 1e-8 && (!active || from > End))
-                    return;
-                if (!active)
-                {
-                    Start = null;
-                    return;
-                }
-                if (!Start.HasValue || from > End)
-                    Start = from == now && previous.Overlaps(from, to) && previous.Start < now ? previous.Start : from;
-                End = to;
-            }
-
-            public WarningWindow Qualified(double hours) =>
-                End - Start >= hours / 24 - 1e-8 ? this : default;
-        }
-
         private const double BatterySoon = 15.0 / 1440;
 
         private struct SmartNoticeState
@@ -45,31 +20,37 @@ namespace DynamicWindSolar.Systems
             }
         }
 
-        private WarningWindow m_Calm, m_Cloudy, m_Shortage;
+        private WarningWindow m_Cloudy, m_Shortage;
         private double? m_LiveSince, m_LiveClearSince;
         private bool m_LiveWarning;
         private readonly List<(int Priority, string Text, bool CurrentShortage)> m_SmartAlerts =
             new List<(int, string, bool)>(4);
+        private string m_ShortageTwelveHourText, m_BatteryTwelveHourText;
         private string m_BatteryWarningTone;
         private bool m_BatteryBeforeRestart;
-        private bool m_BatteryDepletionForecast;
+#if TESTCONTROL
+        private string m_BatterySummary;
+#endif
         private SmartNoticeState m_ShortageNotice, m_BatteryNotice;
 
         private void ClearSmartWarnings()
         {
-            m_Calm = m_Cloudy = m_Shortage = default;
+            m_Cloudy = m_Shortage = default;
             m_LiveSince = m_LiveClearSince = null;
             m_LiveWarning = false;
             m_BatteryWarningTone = null;
             m_BatteryBeforeRestart = false;
             m_SmartAlerts.Clear();
+            m_ShortageTwelveHourText = m_BatteryTwelveHourText = null;
             m_SmartBadge.Update(false);
             m_ShortageNotice.ClearSince = m_BatteryNotice.ClearSince = null;
             m_Notices.RemoveAll(notice => notice.IsSmartWarning);
+            if (m_ActiveNotice?.IsSmartWarning == true)
+                ClearActiveNotice();
         }
 
         private void RefreshSmartNotice(Settings settings, NoticeKind kind, ref SmartNoticeState state,
-            string message, bool confirmedClear)
+            string message, string twelveHourMessage, bool confirmedClear)
         {
             if (message == null)
             {
@@ -83,26 +64,34 @@ namespace DynamicWindSolar.Systems
                 FeatureFailures.NoticeUnavailable || !NoticeEnabled(kind, settings))
                 return;
 
-            string text = NoticeTitle(kind) + "\n" + message;
             var pending = m_Notices.Find(notice => notice.Kind == kind);
+            var notice = pending ?? new Notice { Kind = kind };
+            SetSmartNoticeText(notice, message, twelveHourMessage);
             if (pending == null)
-                QueueNotice(new Notice { Kind = kind, Text = text });
-            else
-                pending.Text = text;
+                QueueNotice(notice);
         }
 
+#if TESTCONTROL
+        private IEnumerable<int> FinishPowerForecastSteps(Settings settings, bool sliced)
+#else
         private void FinishPowerForecast(Settings settings)
+#endif
         {
             m_BatteryCurve.Clear();
             m_ActiveBatteryCurve.Clear();
-            m_BatterySummary = m_BatteryOutlookTone = m_BatteryLowest = null;
+            m_BatteryMinimumPercent = null;
             m_SmartAlerts.Clear();
             bool warnings = settings.SmartWarnings && m_HasWeatherPowerAssets && m_PowerReady && m_Demand > 0;
+            bool classic = settings.WindBalance == WindBalanceMode.Classic;
             bool hasBattery = m_BatteryCapacity > 0;
             bool predictBattery = m_Storage.Count > 0 && m_PowerReady;
             double horizon = m_PowerDay + 1;
             double tomorrow = m_PowerDay + (1 - m_PowerClock);
             double end = hasBattery ? tomorrow + 1 : horizon;
+            bool solarStorage = predictBattery && m_Storage.Exists(cell => cell.Solar);
+            bool windStorage = predictBattery && m_WindBatterySamples.Count > 0;
+            var daylightToday = solarStorage ? ReadStorageDaylight(tomorrow - 1) : default;
+            var daylightTomorrow = solarStorage ? ReadStorageDaylight(tomorrow) : default;
             double tomorrowPeak = -1;
             (double Day, double Deficit)? firstDepletion = null;
             double? firstRecovery = null;
@@ -119,18 +108,29 @@ namespace DynamicWindSolar.Systems
                     m_ActiveBatteryCurve.Add((horizon, m_StoredBatteryCharge));
             }
 
-            double renewable = m_NormalWind;
+            double renewable = m_NormalWind, weatherLoss = 0;
             foreach (var point in m_PowerSamples)
                 if (point.Day >= m_PowerDay && point.Day <= horizon)
+                {
                     renewable = math.max(renewable, math.max(m_NormalWind, point.Sample.GridWind) + point.Sample.GridUncloudedSolar);
+                    if (!point.Sample.UnknownGrid)
+                        weatherLoss = math.max(weatherLoss, WeatherGenerationLoss(point.Sample));
+                }
 
-            WarningWindow calm = default, cloudy = default, shortage = default;
+            WarningWindow cloudy = default, shortage = default;
             double imported = math.max(0, m_PowerTrade.import);
             double importCapacity = math.max(m_ImportPower, imported);
-            double missing = math.max(0, m_Demand - m_PowerStatistics.fulfilledConsumption);
+            double? suppliedNow = m_Simulation.selectedSpeed == 0f
+                ? EstimateCityProduction(m_PowerSamples[0].Sample) + importCapacity + m_AvailableDischargeNow
+                : m_PowerStatistics.fulfilledConsumption;
+            double missing = math.max(0, m_Demand - (suppliedNow ?? m_Demand));
             double last = m_PowerDay;
             for (int i = 1; (warnings || predictBattery) && i < m_PowerSamples.Count; i++)
             {
+#if TESTCONTROL
+                if (sliced)
+                    yield return 0;
+#endif
                 var (left, a) = m_PowerSamples[i - 1];
                 var (right, b) = m_PowerSamples[i];
                 if (right <= m_PowerDay)
@@ -139,36 +139,41 @@ namespace DynamicWindSolar.Systems
                     (predictBattery && (!math.isfinite(a.Sun) || !math.isfinite(b.Sun))))
                     break;
 
-                // Split at the chart limit, midnight, and a switch between surplus and deficit.
+                // Split at the chart limit, midnight, daylight changes, and grid flow reversals.
                 double demandA = DemandAt(left), demandB = DemandAt(right);
                 double deficitA = demandA - m_OtherPower - a.GridWind - a.GridSolar;
                 double deficitB = demandB - m_OtherPower - b.GridWind - b.GridSolar;
+                double lossA = WeatherGenerationLoss(a), lossB = WeatherGenerationLoss(b);
                 double crossing = (deficitA < 0) != (deficitB < 0)
                     ? math.lerp(left, right, deficitA / (deficitA - deficitB)) : right;
                 double limit = math.min(right, end);
+                Func<double, float> sunlight = null;
                 for (double from = math.max(left, m_PowerDay); from < limit;)
                 {
                     double to = limit;
                     if (from < horizon) to = math.min(to, horizon);
                     if (from < tomorrow) to = math.min(to, tomorrow);
                     if (from < crossing) to = math.min(to, crossing);
+                    bool lit = !solarStorage || (from < tomorrow ? daylightToday : daylightTomorrow).Split(from, ref to);
                     double startMix = (from - left) / (right - left);
                     double endMix = (to - left) / (right - left);
                     double mix = (startMix + endMix) / 2;
                     double demand = math.lerp(demandA, demandB, mix);
                     double solar = math.lerp(a.GridSolar, b.GridSolar, mix);
                     double wind = math.lerp(a.GridWind, b.GridWind, mix);
-                    bool dark = a.Sun == 0f && b.Sun == 0f;
-                    bool solarBlocked = dark && !settings.SolarBatteriesAtNight;
                     double startDeficit = math.lerp(deficitA, deficitB, startMix);
                     double endDeficit = math.lerp(deficitA, deficitB, endMix);
                     bool shortageHeld = m_Shortage.Overlaps(from, to);
-                    double threshold = warnings && from < horizon && (predictBattery ||
-                        renewable >= demand * (shortageHeld ? 0.10 : 0.15))
+                    bool weatherRelated = classic
+                        ? renewable >= demand * (shortageHeld ? 0.10 : 0.15)
+                        : math.lerp(lossA, lossB, mix) >= CityPowerTolerance;
+                    double threshold = warnings && from < horizon && (predictBattery || weatherRelated)
                         ? importCapacity + demand * (shortageHeld ? 0.02 : 0.05) : double.PositiveInfinity;
-                    float sunlight = math.isfinite(a.BatterySun) && math.isfinite(b.BatterySun)
-                        ? math.saturate(math.lerp(a.BatterySun, b.BatterySun, (float)mix)) : 0f;
-                    SimulateStorage(from, to, startDeficit, endDeficit, predictBattery, solarBlocked, sunlight,
+                    if (solarStorage && lit && startDeficit + endDeficit < 0)
+                        sunlight ??= ReadChargingLight(left, right, a, b);
+                    if (windStorage && startDeficit + endDeficit < 0)
+                        UpdateWindChargeLimits(i, mix);
+                    SimulateStorage(from, to, startDeficit, endDeficit, predictBattery, lit, settings.SolarBatteriesAtNight, sunlight,
                         threshold, ref shortage, ref charge, ref firstDepletion, ref firstRecovery);
 
                     if (predictBattery && hasBattery)
@@ -182,16 +187,6 @@ namespace DynamicWindSolar.Systems
                     if (plotBattery && to <= horizon)
                         RecordActiveBatteryCharge(to);
 
-                    if (warnings && from < horizon)
-                    {
-                        bool calmHeld = m_Calm.Overlaps(from, to);
-                        double unthrottled = math.lerp(a.GridWindWithoutStorm, b.GridWindWithoutStorm, mix);
-                        bool windLow = m_NormalWind > 0 && !a.StormLimited && !b.StormLimited &&
-                            unthrottled < m_NormalWind * (calmHeld ? 0.50 : 0.35) &&
-                            m_NormalWind - unthrottled >= math.max(demand, m_OtherPower + solar + m_NormalWind) *
-                                (calmHeld ? 0.10 : 0.15);
-                        calm.Observe(from, to, windLow, 2, m_Calm, m_PowerDay);
-                    }
                     if (warnings && predictBattery && hasBattery && from >= tomorrow)
                     {
                         bool cloudHeld = m_Cloudy.Overlaps(from, to);
@@ -206,6 +201,28 @@ namespace DynamicWindSolar.Systems
                 }
             }
 
+            Func<double, float> ReadChargingLight(double left, double right, PowerSample a, PowerSample b)
+            {
+                double stepsPerDay = 1 / (right - left);
+                if (m_FixedDaylight)
+                    return day =>
+                    {
+                        float mix = (float)((day - left) * stepsPerDay);
+                        float fixedSun = math.lerp(a.BatterySun, b.BatterySun, mix);
+                        return math.isfinite(fixedSun) ? math.saturate(fixedSun) : 0f;
+                    };
+
+                float transmissionA = a.Sun > 0 ? a.BatterySun / a.Sun : b.Sun > 0 ? b.BatterySun / b.Sun : 1f;
+                float transmissionB = b.Sun > 0 ? b.BatterySun / b.Sun : transmissionA;
+                return day =>
+                {
+                    float mix = (float)((day - left) * stepsPerDay);
+                    float clearSun = SolarTracking.FromSine(StorageSunSine(day)).Fixed;
+                    float filteredSun = clearSun * math.lerp(transmissionA, transmissionB, mix);
+                    return math.isfinite(filteredSun) ? math.saturate(filteredSun) : 0f;
+                };
+            }
+
             bool completedTomorrow = predictBattery && last >= end - 1e-8 && tomorrowPeak >= 0;
             double tomorrowFraction = hasBattery ? tomorrowPeak / m_BatteryCapacity : 0;
             bool complete = last >= horizon - 1e-8;
@@ -214,54 +231,53 @@ namespace DynamicWindSolar.Systems
                 ? imported + missing : (double?)null;
             var lowest = m_ActiveBatteryCurve.Count > 0
                 ? FindLowestBatteryCharge() : (Day: m_PowerDay, Percent: 100.0);
+            if (m_PowerReady && trackBattery && (completeBatteryOutlook || !plotBattery) &&
+                m_ActiveBatteryCurve.Count > 1)
+                m_BatteryMinimumPercent = lowest.Percent;
             if (warnings)
                 m_Shortage = shortage.Qualified(1);
             double? liveHours = warnings
-                ? ReadLiveWarningHours(renewable, predictBattery && hasBattery && !emptyGap.HasValue, firstRecovery) : null;
+                ? ReadLiveWarningHours(renewable, !classic && weatherLoss >= CityPowerTolerance,
+                    predictBattery && hasBattery && !emptyGap.HasValue, firstRecovery) : null;
             var decision = DecideBatteryWarning(m_PowerDay, m_PowerClock, emptyGap, firstDepletion,
-                m_BatteryWarningTone != null, completeBatteryOutlook, lowest, liveHours, m_Shortage,
+                m_BatteryWarningTone != null, lowest, liveHours, m_Shortage,
                 importCapacity, imported, missing > CityPowerTolerance);
-            m_BatteryDepletionForecast = m_PowerReady && decision.Depletes;
-            if (m_ActiveBatteryCapacity > 0 && m_PowerReady)
-            {
-                (m_BatterySummary, m_BatteryOutlookTone) = (decision.Summary, decision.OutlookTone);
-                m_BatteryLowest = decision.Lowest;
-            }
-
+            m_BatteryMayDeplete = m_PowerReady && trackBattery && (decision.Depletes || m_BatteryMinimumPercent.HasValue)
+                ? decision.Depletes : (bool?)null;
+#if TESTCONTROL
+            m_BatterySummary = m_PowerReady && m_ActiveBatteryCapacity > 0
+                ? decision.DiarySummary ?? (completeBatteryOutlook ? "Will not run out in the next 24 h" : null) : null;
+#endif
             if (!warnings)
                 ClearSmartWarnings();
             else
             {
-                RefreshGridWarnings(settings, decision, complete);
-                m_Calm = calm.Qualified(2);
-                if (m_Calm.Start is double calmStart)
-                {
-                    string startTime = PowerClock(calmStart);
-                    string endTime = PowerClock(m_Calm.End, showTomorrow: !startTime.StartsWith("tomorrow ", StringComparison.Ordinal));
-                    m_SmartAlerts.Add((3, $"Calm wind likely from {startTime} to {endTime}", false));
-                }
+                var twelveHourDecision = DecideBatteryWarning(m_PowerDay, m_PowerClock, emptyGap, firstDepletion,
+                    m_BatteryWarningTone != null, lowest, liveHours, m_Shortage,
+                    importCapacity, imported, missing > CityPowerTolerance, twelveHours: true);
+                RefreshGridWarnings(settings, decision, twelveHourDecision, complete);
                 m_Cloudy = completedTomorrow && tomorrowFraction < (m_Cloudy.Start.HasValue ? 0.85 : 0.80) &&
                     m_Storage.Exists(cell => !cell.Emergency && cell.ChargeLimit > 0) ? cloudy.Qualified(2) : default;
                 if (m_Cloudy.Start.HasValue)
-                    m_SmartAlerts.Add((4, "Cloudy tomorrow, batteries likely will not fill", false));
-                int slots = 3;
-                foreach (var alert in m_Alerts)
-                    if (alert.Kind == AlertKind.Storm && alert.Start < horizon)
-                        slots--;
-                for (int i = 0; i < m_SmartAlerts.Count; i++)
-                {
-                    if (m_SmartAlerts[i].Priority > 2 && i >= slots)
-                    {
-                        m_SmartAlerts.RemoveRange(i, m_SmartAlerts.Count - i);
-                        break;
-                    }
-                }
+                    m_SmartAlerts.Add((4, Localization.ForecastWarning("ForecastCloudy"), false));
                 m_SmartBadge.Update(m_SmartAlerts.Count != 0);
             }
 #if TESTCONTROL
-            LogBatteryForecast();
+            if (!(this is ForecastScreenProbe))
+                LogBatteryForecast();
 #endif
         }
+
+        private StorageDaylight ReadStorageDaylight(double midnight) => m_FixedDaylight
+            ? new StorageDaylight(m_CurrentSolarLight.Fixed > 0f)
+            : StorageDaylight.ForDay(midnight, StorageSunSine);
+
+        private float StorageSunSine(double day) =>
+            ForecastSunSine(m_Latitude, m_DayOfYear, m_Clock, m_DaysPerYear, day - m_Day);
+
+        private double WeatherGenerationLoss(PowerSample sample) =>
+            math.max(0, math.max(m_NormalWind, sample.GridWindWithoutStorm) - sample.GridWind) +
+            math.max(0, sample.GridUncloudedSolar - sample.GridSolar);
 
         private (double Day, double Percent) FindLowestBatteryCharge()
         {
@@ -274,27 +290,33 @@ namespace DynamicWindSolar.Systems
 
         private struct BatteryWarningDecision
         {
-            public string Summary, OutlookTone, Lowest, BatteryText, BatteryTone, ShortageText;
+            public string BatteryText, BatteryTone, ShortageText;
             public double? AlertDay;
             public bool Depletes, Merged;
+#if TESTCONTROL
+            public string DiarySummary;
+#endif
         }
 
         private static BatteryWarningDecision DecideBatteryWarning(double now, double clock, double? emptyGap,
-            (double Day, double Deficit)? depletion, bool previousAlert, bool complete,
+            (double Day, double Deficit)? depletion, bool previousAlert,
             (double Day, double Percent) lowest, double? liveHours, WarningWindow shortage,
-            double importCapacity, double imported, bool missingNow)
+            double importCapacity, double imported, bool missingNow, bool twelveHours = false)
         {
+            string storageAdvice = Localization.ForecastWarning("ForecastStorageAdvice");
             if (depletion?.Day > now + 1)
                 depletion = null;
-            bool empty = emptyGap.HasValue;
-            string time = ClockAt(lowest.Day, now, clock);
+            bool emptyNeedsWarning = missingNow || emptyGap > CityPowerTolerance;
+            bool empty = emptyGap.HasValue && (emptyNeedsWarning || !depletion.HasValue);
+            string time = ApproximatePowerClock(QuarterHourMinute(lowest.Day, now, clock), twelveHours);
             double percent = lowest.Percent;
             var decision = new BatteryWarningDecision
             {
                 Depletes = empty || depletion.HasValue,
-                Lowest = percent > 0 && percent < 100 ? $"{math.clamp(Math.Round(percent), 1, 99):0}% around {time}" : null,
                 ShortageText = shortage.Start is double start
-                    ? $"Power shortage likely around {ClockAt(math.max(now, start), now, clock)}" : null
+                    ? Localization.ForecastWarning("ForecastShortage",
+                        ApproximatePowerClock(QuarterHourMinute(math.max(now, start), now, clock), twelveHours), storageAdvice)
+                    : null
             };
 
             var alertEvent = empty ? (now, emptyGap.Value) : depletion;
@@ -302,50 +324,61 @@ namespace DynamicWindSolar.Systems
             {
                 bool soon = !empty && alert.Day - now < BatterySoon - 1e-8;
                 bool shortAfterBattery = empty ? missingNow : alert.Deficit > importCapacity + CityPowerTolerance;
-                string separator = empty ? " · " : " · then ";
-                string consequence = shortAfterBattery ? separator + "the city faces a shortage" :
+                string consequence = shortAfterBattery ? "ForecastCityShortage" :
                     !empty && imported > CityPowerTolerance && alert.Deficit > imported + CityPowerTolerance
-                        ? separator + "the city needs more imports"
-                        : alert.Deficit > CityPowerTolerance ? separator + "the city needs imports" : "";
-                string when = empty ? "is empty" : soon ? "runs out soon" :
-                    $"runs out around {BatteryDepletionClock(alert.Day, now, clock)}";
-                string message = $"Battery {when}{consequence}";
-                decision.OutlookTone = empty ? "red" : "amber";
-                decision.Summary = empty ? "Empty" : message;
+                        ? "ForecastMoreImports"
+                        : alert.Deficit > CityPowerTolerance ? "ForecastNeedsImports" : null;
+                string message = empty ? Localization.ForecastWarning("ForecastBatteryEmpty") :
+                    soon ? Localization.ForecastWarning("ForecastBatterySoon") :
+                    Localization.ForecastWarning("ForecastBatteryRunsOut", BatteryDepletionClock(alert.Day, now, clock, twelveHours));
+                if (consequence != null)
+                    message = Localization.ForecastWarning(empty ? "ForecastBatteryConsequence" : "ForecastBatteryNextConsequence",
+                        message, Localization.ForecastWarning(consequence));
+
+#if TESTCONTROL
+                decision.DiarySummary = empty ? "Empty" : message;
+#endif
 
                 // Update an existing alert through its last minutes without starting a new one then.
-                if (empty ? shortAfterBattery || alert.Deficit > CityPowerTolerance : !soon || previousAlert)
+                if (empty ? emptyNeedsWarning : !soon || previousAlert)
                 {
                     decision.BatteryText = message;
-                    decision.BatteryTone = decision.OutlookTone;
+                    decision.BatteryTone = empty ? "red" : "amber";
                     decision.AlertDay = alert.Day;
                     decision.Merged = shortAfterBattery &&
                         shortage.Overlaps(alert.Day - 1.0 / 24, alert.Day + 1.0 / 24);
                     if (decision.Merged)
+                    {
                         decision.ShortageText = null;
+                        decision.BatteryText = Localization.ForecastWarning("ForecastBatteryStorage", decision.BatteryText, storageAdvice);
+                    }
                 }
             }
+#if TESTCONTROL
             else if (percent < 20)
-                (decision.Summary, decision.OutlookTone) = ($"Drops to about {decision.Lowest}", "amber");
-            else if (complete)
-                (decision.Summary, decision.OutlookTone) = ("Will not run out in the next 24 h", "green");
-
+            {
+                decision.DiarySummary = $"Drops to about {math.clamp(Math.Round(percent), 1, 99):0}% {time}";
+            }
+#endif
             if (!decision.Depletes && percent < 10)
             {
-                decision.BatteryText = $"Battery nearly empty around {time} (about {math.max(1, Math.Round(percent)):0}%)";
+                decision.BatteryText = Localization.ForecastWarning("ForecastBatteryNearlyEmpty", time, math.max(1, Math.Round(percent)));
                 decision.BatteryTone = "amber";
             }
             else if (!decision.Depletes && liveHours is double hours)
             {
-                string remaining = hours < 1 ? "less than 1 h" : $"about {Math.Round(hours):0} h";
-                decision.BatteryText = $"The city runs on battery, likely empty in {remaining}";
+                string remaining = hours < 1 ? Localization.ForecastWarning("ForecastLessThanHour") : Localization.ForecastWarning("ForecastAboutHours", Math.Round(hours));
+                decision.BatteryText = Localization.ForecastWarning("ForecastCityOnBattery", remaining);
                 decision.BatteryTone = "amber";
             }
             return decision;
         }
 
-        private void RefreshGridWarnings(Settings settings, BatteryWarningDecision decision, bool complete)
+        private void RefreshGridWarnings(Settings settings, BatteryWarningDecision decision,
+            BatteryWarningDecision twelveHourDecision, bool complete)
         {
+            m_ShortageTwelveHourText = twelveHourDecision.ShortageText;
+            m_BatteryTwelveHourText = twelveHourDecision.BatteryText;
             m_ShortageNotice.ResetAfterClear(m_PowerDay);
             m_BatteryNotice.ResetAfterClear(m_PowerDay);
             m_BatteryWarningTone = decision.BatteryTone;
@@ -360,15 +393,14 @@ namespace DynamicWindSolar.Systems
             {
                 bool merged = decision.Merged && active.Kind == NoticeKind.PowerShortage;
                 if (decision.AlertDay.HasValue && (active.Kind == NoticeKind.BatteryRunningLow || merged))
-                    UpdateActiveSmartNotice(active, decision.BatteryText);
-                else if (active.HasMergedBatteryWarning)
+                    UpdateActiveSmartNotice(active, decision.BatteryText, m_BatteryTwelveHourText);
+                else if (active.Kind == NoticeKind.PowerShortage)
                 {
                     if (decision.ShortageText == null)
                         ClearActiveNotice();
                     else
-                        UpdateActiveSmartNotice(active, decision.ShortageText);
+                        UpdateActiveSmartNotice(active, decision.ShortageText, m_ShortageTwelveHourText);
                 }
-                active.HasMergedBatteryWarning = merged;
             }
             if (decision.ShortageText != null)
                 m_SmartAlerts.Add((0, decision.ShortageText, m_Shortage.Start <= m_PowerDay));
@@ -377,160 +409,51 @@ namespace DynamicWindSolar.Systems
             else if (m_ActiveNotice?.Kind == NoticeKind.BatteryRunningLow)
                 ClearActiveNotice();
             RefreshSmartNotice(settings, NoticeKind.PowerShortage, ref m_ShortageNotice,
-                decision.ShortageText, complete && !decision.Merged);
+                decision.ShortageText, m_ShortageTwelveHourText, complete && !decision.Merged);
             RefreshSmartNotice(settings, NoticeKind.BatteryRunningLow, ref m_BatteryNotice,
-                decision.BatteryText, complete && !decision.Depletes);
+                decision.BatteryText, m_BatteryTwelveHourText, complete && !decision.Depletes);
         }
 
-        private void UpdateActiveSmartNotice(Notice notice, string message)
+        private static void SetSmartNoticeText(Notice notice, string message, string twelveHourMessage)
         {
-            string text = NoticeTitle(notice.Kind) + "\n" + message;
-            if (text != notice.Text)
-            {
-                notice.Text = text;
-                m_Notice.Update(text);
-            }
+            string title = NoticeTitle(notice.Kind) + "\n";
+            notice.Text = title + message;
+            notice.TwelveHourText = title + twelveHourMessage;
         }
 
-        private void SimulateStorage(double from, double to, double deficitA, double deficitB, bool predictBattery,
-            bool solarBlocked, float sunlight, double threshold, ref WarningWindow shortage,
-            ref double charge, ref (double Day, double Deficit)? firstDepletion, ref double? firstRecovery)
+        private void UpdateActiveSmartNotice(Notice notice, string message, string twelveHourMessage)
         {
-            double tick = 1 / m_BatteryTicksPerDay;
-            bool diesel = predictBattery && m_HasDiesel;
-            bool surplus = deficitA + deficitB < 0;
-            for (double start = from; start < to;)
-            {
-                // Diesel adds energy after the grid flow, with its own start and stop thresholds.
-                double end = diesel ? math.min(to, start + tick) : to;
-                double a = math.lerp(deficitA, deficitB, (start - from) / (to - from));
-                double b = math.lerp(deficitA, deficitB, (end - from) / (to - from));
-                double ticks = (end - start) * m_BatteryTicksPerDay;
-                if (predictBattery && surplus)
-                {
-                    double usableBefore = UsableCharge(solarBlocked);
-                    charge += ChargeBattery(-(a + b) / 2, sunlight, ticks);
-                    if (UsableCharge(solarBlocked) > usableBefore + EmptyCharge)
-                        firstRecovery ??= start;
-                }
-                else if (!surplus)
-                    DispatchDeficit(start, end, a, b, predictBattery, solarBlocked, threshold,
-                        ref shortage, ref charge, ref firstDepletion);
-                if (diesel)
-                    RechargeFromDiesel(ticks);
-                start = end;
-            }
-            if (surplus)
-                shortage.Observe(from, to, false, 1, m_Shortage, m_PowerDay);
+            SetSmartNoticeText(notice, message, twelveHourMessage);
+            PublishNotice(notice);
         }
 
-        private void DispatchDeficit(double from, double to, double deficitA, double deficitB, bool useBattery,
-            bool solarBlocked, double threshold, ref WarningWindow shortage,
-            ref double charge, ref (double Day, double Deficit)? firstDepletion)
-        {
-            double ticks = (to - from) * m_BatteryTicksPerDay;
-            for (double at = 0; at < 1;)
-            {
-                double start = math.lerp(deficitA, deficitB, at);
-                double ticksToEmpty = double.PositiveInfinity;
-                double normalPower = 0;
-                double cap = useBattery ? DischargeLimit(solarBlocked, out ticksToEmpty, out normalPower) : 0;
-                double next = 1;
-                if ((start < cap && deficitB > cap) || (start > cap && deficitB < cap))
-                {
-                    double crossing = math.lerp(at, 1, (cap - start) / (deficitB - start));
-                    if (crossing > at + 1e-10)
-                        next = crossing;
-                }
-
-                double suppliedA = math.clamp(start, 0, cap);
-                double suppliedB = math.clamp(math.lerp(deficitA, deficitB, next), 0, cap);
-                double span = (next - at) * ticks;
-                double moved = (suppliedA + suppliedB) / 2 * span;
-                double reserve = cap > 0 ? cap * ticksToEmpty : double.PositiveInfinity;
-                bool depleted = moved > 0 && moved >= reserve - EmptyCharge;
-                if (depleted)
-                {
-                    // Integrate the linear supply up to the exact time this cell runs out.
-                    double rate = reserve / span;
-                    double root = math.sqrt(math.max(0, suppliedA * suppliedA + 2 * (suppliedB - suppliedA) * rate));
-                    next = math.lerp(at, next, math.saturate(2 * rate / (suppliedA + root)));
-                    moved = reserve;
-                }
-                double day = math.lerp(from, to, next);
-                if (moved > 0)
-                {
-                    double normalEnergy = DischargeBattery(depleted ? ticksToEmpty : moved / cap, out bool normalDepleted);
-                    if (normalEnergy > 0)
-                    {
-                        charge = math.max(0, charge - normalEnergy);
-                        if (normalDepleted && !firstDepletion.HasValue)
-                        {
-                            double demandGap = math.lerp(deficitA, deficitB, next);
-                            double remaining = DischargeLimit(solarBlocked, out _, out double normalRemaining);
-                            // A cell running dry matters when it reduces the regular batteries' contribution.
-                            if (charge <= EmptyCharge ||
-                                math.min(demandGap, normalPower) - normalRemaining > CityPowerTolerance)
-                                firstDepletion = (day, math.max(0, demandGap - remaining));
-                        }
-                        if (!m_HasDiesel && next < 1 && day > m_BatteryCurve[m_BatteryCurve.Count - 1].Day)
-                        {
-                            m_BatteryCurve.Add((day, charge));
-                            if (m_ActiveBatteryCurve.Count > 0 && day <= m_PowerDay + 1)
-                                RecordActiveBatteryCharge(day);
-                        }
-                    }
-                }
-
-                double end = math.lerp(deficitA, deficitB, next);
-                double startDay = math.lerp(from, to, at);
-                double suppliedAtEnd = math.clamp(end, 0, cap);
-                double gapA = start - suppliedA;
-                double gapB = end - suppliedAtEnd;
-                ObserveShortage(startDay, day, gapA, gapB, threshold, ref shortage);
-                at = next;
-            }
-        }
-
-        private void ObserveShortage(double from, double to, double start, double end, double threshold,
-            ref WarningWindow shortage)
-        {
-            bool first = start > threshold, last = end > threshold;
-            if (first != last)
-            {
-                double crossing = math.lerp(from, to, (threshold - start) / (end - start));
-                if (crossing > from)
-                    shortage.Observe(from, crossing, first, 1, m_Shortage, m_PowerDay);
-                from = crossing;
-            }
-            if (to > from)
-                shortage.Observe(from, to, last, 1, m_Shortage, m_PowerDay);
-        }
-
-        private static string BatteryDepletionClock(double day, double now, double clock)
+        private static string BatteryDepletionClock(double day, double now, double clock, bool twelveHours)
         {
             double earliestMinute = (clock + BatterySoon) * 1440;
             double forecastMinute = (clock + day - now) * 1440;
             int minute = (int)Math.Max(Math.Floor(forecastMinute / 15 + 1e-9) * 15, Math.Ceiling(earliestMinute - 1e-9));
-            return (minute >= 1440 ? "tomorrow " : "") + ClockText(minute);
+            return ApproximatePowerClock(minute, twelveHours);
         }
 
-        private string PowerClock(double day, bool showTomorrow = true) => ClockAt(day, m_PowerDay, m_PowerClock, showTomorrow);
+        private static string ApproximatePowerClock(int minute, bool twelveHours) =>
+            ForecastWindEvents.ApproximatePowerTime(minute, (key, args) => Localization.ForecastWarning(key, args), twelveHours);
 
-        private static string ClockAt(double day, double now, double clock, bool showTomorrow = true)
+        private static int QuarterHourMinute(double day, double now, double clock) =>
+            15 * (int)Math.Round((clock + day - now) * 96);
+
+        private string PowerClock(double day)
         {
-            double quarters = (clock + day - now) * 96;
-            int minute = 15 * (int)Math.Round(quarters);
-            return (showTomorrow && minute >= 1440 ? "tomorrow " : "") + ClockText(minute);
+            int minute = QuarterHourMinute(day, m_PowerDay, m_PowerClock);
+            return (minute >= ForecastWindEvents.MinutesPerDay ? "tomorrow " : "") + ForecastWindEvents.Clock(minute);
         }
 
-        private double? ReadLiveWarningHours(double renewable, bool predictBattery, double? recovery)
+        private double? ReadLiveWarningHours(double renewable, bool weatherRelated, bool predictBattery, double? recovery)
         {
             double hours = m_LiveDischarge > 0 ? BatteryHours(m_LiveUsableCharge, m_LiveDischarge) : 0;
             bool discharging = predictBattery && hours > 0 && !(recovery < m_PowerDay + hours / 24);
             bool active = discharging && hours <= (m_LiveWarning ? 7 : 6) &&
                 m_LiveDischarge >= m_Demand * (m_LiveWarning ? 0.35 : 0.50) &&
-                renewable >= m_Demand * (m_LiveWarning ? 0.10 : 0.15);
+                (weatherRelated || renewable >= m_Demand * (m_LiveWarning ? 0.10 : 0.15));
             if (!active)
             {
                 m_LiveSince = null;
